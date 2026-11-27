@@ -5,6 +5,7 @@ import {PREDICTION_PIPELINE_VERSION,predictFromSnapshot,compatibleCalibration} f
 import {normalizeCompany,assessPredictionInput,createOddsBatchLoader} from "../../prediction-input.js";
 import {deVig,asianMarketTarget,validAsianLine} from "../../asian-market.js";
 import {TEAM_ALIAS_VERSION,teamIdentity,teamNamesCompatible,manualMappingScopeCompatible,confirmedFixtureMapping} from "../../team-identity.js";
+import {fetchPrematchContextBatch} from "../../prematch-priors.js";
 type CompanyOdds = {
   companyId: number;
   company: string;
@@ -53,9 +54,11 @@ const fetchCompanyOdds = createOddsBatchLoader(async (issue:string) => {
 const parsedCompanies=(match:any,fetchedAt:string):any[] =>
   (Array.isArray(match.listOdds)?match.listOdds:[]).filter((row:any)=>COMPANY_IDS.includes(Number(row.SOURCE_COMPANY_ID))).map((row:any)=>normalizeCompany(row,fetchedAt));
 const displayCompanies=(rows:any[])=>rows.filter(row=>deVig([row.win,row.draw,row.lose],3));
-const inputSnapshot=(companies:any[],decisionAt:string,official:any={})=>({
+const inputSnapshot=(companies:any[],decisionAt:string,official:any={},prematchContext:any=null)=>({
   schemaVersion:1,pipelineVersion:PREDICTION_PIPELINE_VERSION,decisionAt,companies,
+  ...(prematchContext?{prematchContext}:{}),
   official:{officialMatchId:String(official.officialMatchId||official.matchId||""),salesDate:official.salesDate||"",kickoffAt:official.kickoffAt||"",
+    homeRank:String(official.homeRank||""),awayRank:String(official.awayRank||""),
     hadOdds:official.odds||[],handicap:official.marketEligibility?.["让球胜平负"]?.qualification==="qualified"?nullableHandicap(official.marketEligibility["让球胜平负"].handicap??official.handicap):null,
     hhadOdds:official.marketEligibility?.["让球胜平负"]?.qualification==="qualified"?(official.hhadOdds||[]):[],
     totalOdds:official.marketOdds?.["总进球数"]||[],fetchedAt:official.sourceFetchedAt||official.fetchedAt||null,updatedAt:official.updatedAt||null}
@@ -183,6 +186,7 @@ export async function POST(request: Request) {
     const issue = new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
     const issues=Array.from(new Set(sportteryMatches.map(match=>datePart(match.salesDate)).filter(Boolean)));if(!issues.length)issues.push(issue);
     const batches=await Promise.allSettled(issues.map(saleIssue=>fetchCompanyOdds(saleIssue,forceRefresh)));
+    const prematchContexts=input?.includePrematchContext===false?new Map():await fetchPrematchContextBatch(sportteryMatches.filter(m=>/^\d+$/.test(String(m?.officialMatchId||m?.matchId||""))&&!String(m?.officialMatchId||m?.matchId||"").startsWith("test-")),{timeoutMs:2500}).catch(()=>new Map());
     const sourceFailures=batches.flatMap((result,index)=>result.status==="rejected"?[{issue:issues[index],reason:String(result.reason?.message||result.reason)}]:[]);
     const rawRows:any[]=batches.flatMap(result=>result.status==="fulfilled"?result.value.rows.map((match:any)=>({...match,__issue:result.value.issue,__fetchedAt:result.value.fetchedAt})):[]);
     const raw:any[]=Array.from(new Map(rawRows.map(match=>[`${match.__issue}|${match.CC_ID||""}|${match.MATCH_ID||match.ID||""}`,match])).values());
@@ -193,7 +197,8 @@ export async function POST(request: Request) {
       const sourceCompanies=parsedCompanies(match,match.__fetchedAt),companies=displayCompanies(sourceCompanies);
       const saleIssue=String(match.__issue||issue),mapping=verifyOfficialMapping(match,sportteryMatches,saleIssue,manualMappings),official=mapping.official;
       if (!official){pendingVerification.push({externalId:String(match.MATCH_ID||match.ID||""),displayId:String(match.CC_ID||""),league:String(match.LEAGUE_NAME_SIMPLY||""),externalTime:String(match.MATCH_TIME||""),canConfirmNameMatch:sportteryMatches.some(item=>manualMappingScopeCompatible(item,match))&&mapping.reason==="主客队名称尚未匹配",matchDate:datePart(match.MATCH_TIME)||saleIssue,time:clockPart(match.MATCH_TIME),home:String(match.HOST_NAME||""),away:String(match.GUEST_NAME||""),mappingStatus:mapping.status,reason:mapping.reason,candidateOfficialMatchIds:mapping.candidateOfficialMatchIds});return null}
-      const modelInput=inputSnapshot(sourceCompanies,generatedAt,official),dataQuality=assessPredictionInput(sourceCompanies,generatedAt);
+      const prematchContext=prematchContexts.get(String(official.officialMatchId||official.matchId||""))||official.prematchContext||null;
+      const modelInput=inputSnapshot(sourceCompanies,generatedAt,official,prematchContext),dataQuality=assessPredictionInput(sourceCompanies,generatedAt);
       if(mapping.manualConfirmation)Object.assign(modelInput,{manualMappingConfirmation:mapping.manualConfirmation});
       if(dataQuality.status!=="ready"){pendingVerification.push({reason:dataQuality.reasons.join("；"),candidateOfficialMatchIds:[String(official.officialMatchId||official.matchId)],displayId:match.CC_ID});return null}
       const totalLine = median(sourceCompanies.filter(row=>validAsianLine(row.total)&&row.total>0).map(row=>row.total));
@@ -230,16 +235,21 @@ export async function POST(request: Request) {
       const fitAgreement = modeled.fitError < 0.012 ? "多盘口较一致" : modeled.fitError < 0.03 ? "部分一致" : "盘口分歧较大";
       const institutionAction = interpretInstitutionAction(firstHandicap, handicap, median(companies.map(row=>row.firstHomePrice)), median(companies.map(row=>row.homePrice)), median(companies.map(row=>row.firstAwayPrice)), median(companies.map(row=>row.awayPrice)));
       const expectation = handicapExpectation(handicap);
-      const calibrationNarrative = activeCalibration ? `已使用 ${leagueCalibration ? league : "全局"} 历史样本 ${activeCalibration.sampleSize} 场，对概率锐度、总进球离散度、低比分相关性和半场进球占比作小幅校准。` : "历史有效样本不足，本场保持盘口模型基线；低比分相关修正保持影子状态，不以短样本强行启用。";
+      const priorSummary = modeled.prematchPrior?.hasFormPrior
+        ? `已接入赛前基本面攻防先验（预期进球 ${modeled.prematchPrior.formHomeLambda?.toFixed(2)}:${modeled.prematchPrior.formAwayLambda?.toFixed(2)}）`
+        : modeled.prematchPrior?.hasRankPrior
+          ? `已接入赛前排名实力差先验（${modeled.prematchPrior.homeRank} vs ${modeled.prematchPrior.awayRank}）`
+          : "已接入平博权重锚定与体彩总进球分布联合约束";
+      const calibrationNarrative = activeCalibration ? `已使用 ${leagueCalibration ? league : "全局"} 历史样本 ${activeCalibration.sampleSize} 场，对概率锐度、总进球离散度、低比分相关性和半场进球占比作小幅校准；${priorSummary}。` : `历史有效样本不足，本场保持盘口模型基线；${priorSummary}，低比分相关修正保持影子状态。`;
       const narrative = !movementAvailable?`初盘信息不足，不计算变盘方向。${calibrationNarrative}`:`当前绝对概率最高为${directions[directionIndex]}；变盘相对偏向${directions[movementDirectionIndex]}。${institutionAction}。该变盘信号表示相对强弱变化，不等同于赛果概率最高项；欧赔变化 ${Math.abs(shifts[movementDirectionIndex]).toFixed(1)} 个百分点，亚盘主队侧水位概率变化 ${asianMovement>=0?"+":""}${asianMovement.toFixed(1)} 个百分点。${expectation}；当前结论为“${fitAgreement}”。${calibrationNarrative}`;
       const spread = Math.max(...companies.map((row) => row.win), 0) - Math.min(...companies.map((row) => row.win), Number.POSITIVE_INFINITY);
       return {
         id: String(official.id),externalDisplayId:String(match.CC_ID),officialMatchId:String(official.officialMatchId||official.matchId),salesDate:String(official.salesDate||official.matchDate||""),kickoffAt:String(official.kickoffAt||""),homeTeamId:String(official.homeTeamId||""),awayTeamId:String(official.awayTeamId||""),homeTeamCode:String(official.homeTeamCode||""),awayTeamCode:String(official.awayTeamCode||""),officialMappingStatus:"verified",mappingReason:mapping.manualConfirmation?"用户人工确认名称对应；其余身份与盘口校验通过":mapping.reason,manualMappingConfirmation:mapping.manualConfirmation,marketEligibility:official.marketEligibility||{},league,
         time: String(official?.matchDate&&official?.time?`${official.matchDate} ${official.time}`:official?.kickoffAt||official?.time||match.MATCH_TIME||""), matchDate: String(official?.matchDate || match.MATCH_TIME || ""), home: String(official.home), away: String(official.away), matchStatus: official?.matchStatus || "", isMock: Boolean(official?.isMock), sourceUpdatedAt: official?.updatedAt || "",
-        modelInput,modelParameters,dataQuality,sourceFetchedAt:match.__fetchedAt,officialOddsFresh:modeled.officialFresh,marketTotalGoalProbabilities:modeled.marketTotalGoalProbabilities,priceDiagnostics:modeled.priceDiagnostics,
+        modelInput,modelParameters,dataQuality,sourceFetchedAt:match.__fetchedAt,officialOddsFresh:modeled.officialFresh,marketTotalGoalProbabilities:modeled.marketTotalGoalProbabilities,priceDiagnostics:modeled.priceDiagnostics,prematchPrior:modeled.prematchPrior,
         companies, marketProbabilities:rawProbabilities.map(value=>value*100),probabilities: {home: finalProbabilities[0] * 100, draw: finalProbabilities[1] * 100, away: finalProbabilities[2] * 100},
         consensus: {handicap, totalLine, agreement: companies.length === 3 && spread < 0.3 && modeled.fitError < 0.03 ? "较一致" : "有分歧"},
-        marketSignal: {direction:directions[directionIndex],movementDirection:directions[movementDirectionIndex],strength:directionStrength,probabilityShifts:shifts,fairOdds,hadEv,hhadEv,evThreshold:EV_THRESHOLD,institutionAction,handicapExpectation:expectation,firstHandicap,handicapChange,narrative,officialOdds:official?.odds||[],officialHandicap:officialHandicap===null?"":String(officialHandicap),officialHhadOdds,officialHhadFair:officialHhadFair.map(value=>value*100),modeledHhad:finalHhad,hhadAvailable:officialHandicap!==null&&officialHhadOdds.length===3,modeledTotalGoals:finalGoals,totalGoalLabels:TOTAL_GOAL_LABELS,modeledHalfFull:modeled.halfFullProbabilities,halfFullLabels:HALF_FULL_LABELS,asianHomeProbability:asianHomeTarget*100,asianAwayProbability:(1-asianHomeTarget)*100,asianMovement,overProbability:overTarget*100,fitAgreement,handicapMeaning:handicapMeaning(handicap,officialHandicap),rawProbabilities:rawProbabilities.map(value=>value*100),calibrationSampleSize:activeCalibration?.sampleSize||0,probabilityTemperature,historicalMeanTotalGoals:activeCalibration?.meanTotalGoals,goalDispersion:activeCalibration?.goalDispersion,firstHalfGoalShare:activeCalibration?.firstHalfGoalShare,lowScoreRho:modeled.lowScoreRho},
+        marketSignal: {direction:directions[directionIndex],movementDirection:directions[movementDirectionIndex],strength:directionStrength,probabilityShifts:shifts,fairOdds,hadEv,hhadEv,evThreshold:EV_THRESHOLD,institutionAction,handicapExpectation:expectation,firstHandicap,handicapChange,narrative,officialOdds:official?.odds||[],officialHandicap:officialHandicap===null?"":String(officialHandicap),officialHhadOdds,officialHhadFair:officialHhadFair.map(value=>value*100),modeledHhad:finalHhad,hhadAvailable:officialHandicap!==null&&officialHhadOdds.length===3,modeledTotalGoals:finalGoals,totalGoalLabels:TOTAL_GOAL_LABELS,modeledHalfFull:modeled.halfFullProbabilities,halfFullLabels:HALF_FULL_LABELS,asianHomeProbability:asianHomeTarget*100,asianAwayProbability:(1-asianHomeTarget)*100,asianMovement,overProbability:overTarget*100,fitAgreement,handicapMeaning:handicapMeaning(handicap,officialHandicap),rawProbabilities:rawProbabilities.map(value=>value*100),calibrationSampleSize:activeCalibration?.sampleSize||0,probabilityTemperature,historicalMeanTotalGoals:activeCalibration?.meanTotalGoals,goalDispersion:activeCalibration?.goalDispersion,firstHalfGoalShare:activeCalibration?.firstHalfGoalShare,lowScoreRho:modeled.lowScoreRho,prematchPrior:modeled.prematchPrior},
         expectedGoals: {home: modeled.expectedGoals[0], away: modeled.expectedGoals[1]}, scores: modeled.scores,fullScoreDistribution:modeled.fullScoreDistribution,
         missingCompanies: COMPANY_IDS.filter((id) => !companies.some((row) => row.companyId === id)),
       };

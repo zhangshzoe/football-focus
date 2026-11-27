@@ -81,11 +81,13 @@ test("confirmed aliases match in context without weakening team or home/away ide
 async function loadRoute(){
  const version=compile(await readFile(new URL("../app/prediction-version.ts",import.meta.url),"utf8"));
  const aliases=new URL("../app/team-identity.js",import.meta.url).href;
+ const priors=new URL("../app/prematch-priors.js",import.meta.url).href;
  const source=(await readFile(new URL("../app/api/predictions/route.ts",import.meta.url),"utf8"))
   .replace('from "../../prediction-version"',`from ${JSON.stringify(version)}`)
   .replace('import {getPublishedCalibration,MIN_TEMPERATURE_CALIBRATION_MATCHES} from "../../calibration-service";','const getPublishedCalibration=async()=>null; const MIN_TEMPERATURE_CALIBRATION_MATCHES=30;')
   .replace(/from "(\.\.\/\.\.\/(?:prediction-model|prediction-input|asian-market)\.js)"/g,(_,path)=>`from ${JSON.stringify(new URL(path.replace("../../","../app/"),import.meta.url).href)}`)
-  .replace('from "../../team-identity.js"',`from ${JSON.stringify(aliases)}`);
+  .replace('from "../../team-identity.js"',`from ${JSON.stringify(aliases)}`)
+  .replace('from "../../prematch-priors.js"',`from ${JSON.stringify(priors)}`);
  return import(compile(source));
 }
 

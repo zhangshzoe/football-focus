@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import {applyAiReviewVersion} from "../../../prediction-version";
+import {fetchPrematchContext} from "../../../prematch-priors.js";
 export async function POST(request: Request):Promise<Response> {
   const providerName = "DeepSeek";
   const apiKey = process.env.DEEPSEEK_API_KEY;
@@ -84,25 +85,23 @@ async function enrichReportsWithOfficialContext(reports:any[]){
     const officialMatchId=String(report?.officialMatchId||"").trim();
     if(report?.officialMappingStatus!=="verified"||!/^[0-9]+$/.test(officialMatchId))return{...report,intelligenceEvidence:{records:existing}};
     try{
-      const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000),sourceUrl=`https://www.sporttery.cn/jc/zqdz/index.html?showType=3&mid=${officialMatchId}`;
-      const response=await fetch(`https://webapi.sporttery.cn/gateway/uniform/football/getMatchHeadV1.qry?source=web&sportteryMatchId=${officialMatchId}`,{headers:{Referer:sourceUrl,"User-Agent":"Mozilla/5.0 (compatible; Personal-Football-Lab/1.0)",Accept:"application/json"},cache:"no-store",signal:controller.signal});
-      clearTimeout(timer);
-      if(!response.ok)return{...report,intelligenceEvidence:{records:existing}};
-      const payload=await response.json().catch(()=>null),match=payload?.value;
-      if(String(payload?.errorCode)!=="0"||!match)return{...report,intelligenceEvidence:{records:existing}};
-      const observedAt=new Date().toISOString(),records=[...existing];
-      const homeStats=match?.wbsjStats?.home,awayStats=match?.wbsjStats?.away;
-      if(homeStats||awayStats)records.push({type:"official-team-form-and-ranking",sourceUrl,observedAt,summary:JSON.stringify({home:compactOfficialStats(homeStats),away:compactOfficialStats(awayStats)})});
-      if(match?.phaseName||match?.groupName||match?.seasonName)records.push({type:"official-competition-context",sourceUrl,observedAt,summary:JSON.stringify({season:match.seasonName||"",phase:match.phaseName||"",group:match.groupName||"",gameweek:match.gameweek||""})});
+      const sourceUrl=`https://www.sporttery.cn/jc/zqdz/index.html?showType=3&mid=${officialMatchId}`;
+      const ctx=report?.modelInput?.prematchContext||await fetchPrematchContext({officialMatchId,kickoffAt:report?.kickoffAt,homeRank:report?.modelInput?.official?.homeRank,awayRank:report?.modelInput?.official?.awayRank},{timeoutMs:5000});
+      if(!ctx)return{...report,intelligenceEvidence:{records:existing}};
+      const observedAt=ctx.observedAt||new Date().toISOString(),records=[...existing];
+      if(ctx.competition&&(ctx.competition.homeRanking||ctx.competition.awayRanking||ctx.competition.phase||ctx.competition.season)){
+        records.push({type:"official-competition-context",sourceUrl,observedAt,summary:JSON.stringify(ctx.competition)});
+      }
+      if(ctx.recent&&(ctx.recent.home||ctx.recent.away)){
+        records.push({type:"official-team-form-and-ranking",sourceUrl,observedAt,summary:JSON.stringify(ctx.recent)});
+      }
+      if(Array.isArray(ctx.injuries)&&ctx.injuries.length){
+        records.push({type:"official-injury-suspension",sourceUrl,observedAt,summary:JSON.stringify(ctx.injuries)});
+      }
       const deduped=[...new Map(records.map((item:any)=>[`${item.type}|${item.sourceUrl}`,item])).values()];
       return{...report,intelligenceEvidence:{records:deduped}};
     }catch{return{...report,intelligenceEvidence:{records:existing}}}
   }));
-}
-
-function compactOfficialStats(value:any){
-  if(!value||typeof value!=="object")return null;
-  return Object.fromEntries(Object.entries(value).filter(([key,item])=>/ranking|phaseName|groupName|seasonName|MatchCnt$/i.test(key)&&String(item??"").trim()!==""));
 }
 
 function numericCoverage(value:unknown){const parsed=Number(value);return Number.isFinite(parsed)?parsed:0;}

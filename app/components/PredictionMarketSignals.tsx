@@ -11,6 +11,7 @@ type Signal = {
   officialOdds:number[]; officialHandicap:string; officialHhadOdds:number[];
   officialHhadFair:number[];modeledHhad:number[];hhadAvailable?:boolean;asianHomeProbability:number;asianAwayProbability:number;asianMovement:number;overProbability:number;fitAgreement:string;handicapMeaning:string;
   calibrationSampleSize?:number;probabilityTemperature?:number;historicalMeanTotalGoals?:number;goalDispersion?:number;firstHalfGoalShare?:number;lowScoreRho?:number;
+  prematchPrior?:{activeModels?:string[];hasRankPrior?:boolean;hasFormPrior?:boolean;homeRank?:string|null;awayRank?:string|null;rankLambdaDelta?:number;formHomeLambda?:number|null;formAwayLambda?:number|null;restDaysDelta?:number;injuryCounts?:{home:number;away:number}};
 };
 
 type Props={row:{companies:Company[];marketSignal?:Signal}};
@@ -50,6 +51,7 @@ export default function PredictionMarketSignals({row}:Props){
       <div><small>多盘口校准后的体彩让球概率</small>{signal.hhadAvailable?<><b>让胜 {number(signal.modeledHhad?.[0],1)}% · 让平 {number(signal.modeledHhad?.[1],1)}% · 让负 {number(signal.modeledHhad?.[2],1)}%</b><em>同时约束欧赔、亚盘、大小球和体彩固定让球</em></>:<><b>不可用</b><em>未使用 0 球让步替代缺失的官方让球</em></>}</div>
       <div><small>大小球市场</small><b>大球侧 {number(signal.overProbability,1)}% · 小球侧 {number(100-signal.overProbability,1)}%</b><em>{signal.fitAgreement}</em></div>
       <div><small>历史赛果校准</small><b>{signal.calibrationSampleSize?`${signal.calibrationSampleSize} 场 · 概率温度 ${number(signal.probabilityTemperature||1,2)}`:"有效样本不足，使用盘口基线"}</b><em>{signal.calibrationSampleSize?`总球均值 ${number(signal.historicalMeanTotalGoals||0,2)} · 离散度 ${number(signal.goalDispersion||1,2)} · 低比分ρ ${number(signal.lowScoreRho||0,2)} · 半场占比 ${number((signal.firstHalfGoalShare||.45)*100,1)}%`:"Dixon–Coles 低比分修正先影子验证，不用短样本直接上线"}</em></div>
+      {signal.prematchPrior&&<div><small>赛前基本面与微观先验</small><b>{signal.prematchPrior.hasFormPrior?`近期攻防先验 ${number(signal.prematchPrior.formHomeLambda||0,2)} : ${number(signal.prematchPrior.formAwayLambda||0,2)}`:signal.prematchPrior.hasRankPrior?`排名实力先验 ${signal.prematchPrior.homeRank||"—"} vs ${signal.prematchPrior.awayRank||"—"}`:"平博权重锚定 + 总进球8项约束"}</b><em>{[signal.prematchPrior.hasRankPrior&&`排名修正 Δλ ${signal.prematchPrior.rankLambdaDelta!>=0?"+":""}${number(signal.prematchPrior.rankLambdaDelta||0,2)}`,signal.prematchPrior.restDaysDelta?`休息日差 ${signal.prematchPrior.restDaysDelta>0?"+":""}${signal.prematchPrior.restDaysDelta}天`:null,(signal.prematchPrior.injuryCounts?.home||signal.prematchPrior.injuryCounts?.away)?`伤停 主${signal.prematchPrior.injuryCounts?.home||0}/客${signal.prematchPrior.injuryCounts?.away||0}`:null,"体彩8项总进球+平博动量联合校准"].filter(Boolean).join(" · ")}</em></div>}
     </div>
     <div className="handicap-meaning"><b>盘口含义</b><span>{signal.handicapMeaning}</span>{signal.handicapExpectation&&<strong>{signal.handicapExpectation}</strong>}{signal.institutionAction&&<em>{signal.institutionAction}</em>}</div>
     <div className="odds-movement-wrap">

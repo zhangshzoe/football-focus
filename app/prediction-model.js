@@ -6,6 +6,7 @@ import {
   validAsianLine,
 } from "./asian-market.js";
 import { assessPredictionInput } from "./prediction-input.js";
+import { computePrematchPrior } from "./prematch-priors.js";
 
 export const PREDICTION_PIPELINE_VERSION = "multi-market-poisson-v6-exact-settlement";
 export const CALIBRATION_STAGE = "final-score-had-marginal-v1";
@@ -150,21 +151,30 @@ export function predictFromSnapshot(input, parameters = {}) {
   const quality = assessPredictionInput(input.companies || [], input.decisionAt);
   if (quality.status !== "ready") throw new Error(quality.reasons.join("；"));
   const companies = input.companies;
+  const prematchPrior = computePrematchPrior(input);
   const sourceProbabilities = companies
     .map((row) => deVig([row.win, row.draw, row.lose], 3))
     .filter(Boolean);
-  const external = normalize(
+  const medianExternal = normalize(
     [0, 1, 2].map((i) => median(sourceProbabilities.map((row) => row[i]))),
+  );
+  // Blend sharp bookmaker (Pinnacle=22) and movement momentum when available
+  const sharpAnchored = prematchPrior.sharpHad
+    ? normalize(medianExternal.map((p, i) => p * 0.72 + prematchPrior.sharpHad[i] * 0.28))
+    : medianExternal;
+  const external = normalize(
+    sharpAnchored.map((p, i) => Math.max(0.01, p + (prematchPrior.meanShift?.[i] || 0) * 0.12)),
   );
   const officialAt = Date.parse(input.official?.fetchedAt),
     decisionAt = Date.parse(input.decisionAt);
   const officialFresh =
     Number.isFinite(officialAt) && officialAt <= decisionAt && decisionAt - officialAt <= 300000;
   const official = officialFresh ? deVig(input.official?.hadOdds, 3) : null;
-  const target = official ? external.map((p, i) => p * 0.65 + official[i] * 0.35) : external;
+  const target = official ? external.map((p, i) => p * 0.68 + official[i] * 0.32) : external;
   const handicap = optionalNumber(input.official?.handicap);
   const hhadTarget =
     handicap === null || !officialFresh ? null : deVig(input.official?.hhadOdds, 3);
+  const totalBaseline = officialFresh ? deVig(input.official?.totalOdds, 8) : null;
   const asian = asianQuotes(companies, "handicap"),
     totals = asianQuotes(companies, "total");
   // Parameters must come from a frozen, version-compatible replay candidate/profile.
@@ -202,13 +212,15 @@ export function predictFromSnapshot(input, parameters = {}) {
         for (let i = 0; i < grid.length; i++) grid[i] += partial[i] * tempo.weight;
       }
       const had = [0, 0, 0],
-        hhad = [0, 0, 0];
+        hhad = [0, 0, 0],
+        ttg = Array(8).fill(0);
       for (let h = 0; h <= MAX_GOALS; h++)
         for (let a = 0; a <= MAX_GOALS; a++) {
           const p = grid[h * (MAX_GOALS + 1) + a];
           had[h > a ? 0 : h === a ? 1 : 2] += p;
           if (handicap !== null)
             hhad[h - a + handicap > 0 ? 0 : h - a + handicap === 0 ? 1 : 2] += p;
+          ttg[Math.min(7, h + a)] += p;
         }
       const asianError =
         asian.reduce((sum, quote) => sum + (riskProbability(grid, quote) - quote.target) ** 2, 0) /
@@ -216,16 +228,31 @@ export function predictFromSnapshot(input, parameters = {}) {
       const totalError =
         totals.reduce((sum, quote) => sum + (riskProbability(grid, quote) - quote.target) ** 2, 0) /
         totals.length;
+      const ttgError = totalBaseline ? meanSquare(ttg, totalBaseline) * 0.22 : 0;
       const historyWeight = Math.min(0.12, (parameters.sampleSize || 0) / 250);
       const historyError = Number.isFinite(parameters.meanTotalGoals)
         ? ((home + away - parameters.meanTotalGoals) / 3) ** 2 * historyWeight
+        : 0;
+      const formError =
+        prematchPrior.hasFormPrior &&
+        Number.isFinite(prematchPrior.formHomeLambda) &&
+        Number.isFinite(prematchPrior.formAwayLambda)
+          ? (((home - prematchPrior.formHomeLambda) / 2.2) ** 2 +
+              ((away - prematchPrior.formAwayLambda) / 2.2) ** 2) *
+            0.035
+          : 0;
+      const rankError = prematchPrior.hasRankPrior
+        ? ((home - away - prematchPrior.rankLambdaDelta) / 3.5) ** 2 * 0.008
         : 0;
       const error =
         meanSquare(had, target) * 0.48 +
         asianError * 0.3 +
         totalError * 0.18 +
         (hhadTarget ? meanSquare(hhad, hhadTarget) * 0.38 : 0) +
-        historyError;
+        ttgError +
+        historyError +
+        formError +
+        rankError;
       if (!best || error < best.error) best = { home, away, error, grid };
     }
   const uncalibrated = best.grid.map((p, i) => ({
@@ -236,7 +263,6 @@ export function predictFromSnapshot(input, parameters = {}) {
     (a, b) => b.probability - a.probability || a.score.localeCompare(b.score),
   );
   const markets = projectScoreMarkets(points, handicap);
-  const totalBaseline = officialFresh ? deVig(input.official?.totalOdds, 8) : null;
   const finalGrid = Array(best.grid.length).fill(0),
     expectedGoals = [0, 0];
   for (const point of points) {
@@ -266,6 +292,7 @@ export function predictFromSnapshot(input, parameters = {}) {
     fitError: best.error,
     fitErrorStage: "pre-temperature-parameter-fit",
     lowScoreRho: rho,
+    prematchPrior,
     quality,
     priceDiagnostics: [
       ...asian.map((q) => ({ kind: "handicap", ...q })),
