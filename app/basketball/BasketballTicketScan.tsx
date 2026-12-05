@@ -5,8 +5,8 @@ import {recognizeTicket} from "../ticket-ocr.js";
 import {parseBasketballTicketCandidates,readBasketballTicketPanel} from "./ticket-parser.js";
 
 type Ticket=Record<string,any>;
-type Props={disabled?:boolean;photoRequest?:{id:number;file:File}|null;onTicket:(ticket:Ticket|null)=>void;onBusy?:(busy:boolean)=>void};
-export default function BasketballTicketScan({disabled=false,photoRequest,onTicket,onBusy}:Props){
+type Props={rawTextId?:string;disabled?:boolean;photoRequest?:{id:number;file:File}|null;onTicket:(ticket:Ticket|null)=>void;onBusy?:(busy:boolean)=>void};
+export default function BasketballTicketScan({disabled=false,photoRequest,onTicket,onBusy,rawTextId}:Props){
  const [file,setFile]=useState<File|null>(null),[preview,setPreview]=useState(""),[crop,setCrop]=useState<TicketCrop|null>(null),[rotation,setRotation]=useState(0);
  const [busy,setBusy]=useState(false),[dragging,setDragging]=useState(false),[progress,setProgress]=useState(""),[error,setError]=useState(""),[tickets,setTickets]=useState<Ticket[]>([]),[selected,setSelected]=useState(0),[raw,setRaw]=useState("");
  const operation=useRef(0),control=useRef<AbortController|null>(null),url=useRef(""),callbacks=useRef({onTicket,onBusy}),section=useRef<HTMLElement|null>(null),paste=useRef<(event:ClipboardEvent)=>void>(()=>{});callbacks.current={onTicket,onBusy};
@@ -60,7 +60,7 @@ export default function BasketballTicketScan({disabled=false,photoRequest,onTick
   {tickets.length>0&&<div className="ticket-candidates" aria-label="选择篮球票面">{tickets.map((ticket,index)=><button key={index} type="button" disabled={disabled||busy} aria-pressed={selected===index} onClick={()=>chooseTicket(ticket,index)}>第 {index+1} 张 · {ticket.sport==='basketball'?'篮球':'标题待核对'} · {ticket.passType||"过关待核对"} · {ticket.amount===undefined?'金额待核对':`¥${ticket.amount}`}</button>)}</div>}
   {tickets[selected]&&<>
    {tickets[selected].warnings?.length>0&&<details><summary>查看识别提醒（{tickets[selected].warnings.length}）</summary><ul className="actual-notice">{tickets[selected].warnings.map((warning:string,index:number)=><li key={index}>{warning}</li>)}</ul></details>}
-   <details><summary>核对识别原文</summary><label>识别文字<textarea aria-label="篮球票面识别原文" rows={8} value={raw} disabled={disabled||busy} onChange={event=>{setRaw(event.target.value);callbacks.current.onTicket(null);}}/></label><button type="button" disabled={disabled||busy} onClick={()=>{const parsed=parseBasketballTicketCandidates(raw);if(parsed.length!==1){setError("请保留一张完整票面的文字后重新解析。");return;}setTickets(previous=>previous.map((ticket,index)=>index===selected?parsed[0]:ticket));chooseTicket(parsed[0],selected);setError("");}}>重新解析本张票面</button></details>
+   <details><summary>核对识别原文</summary><label>识别文字<textarea id={rawTextId} aria-label="篮球票面识别原文" rows={8} value={raw} disabled={disabled||busy} onChange={event=>{setRaw(event.target.value);callbacks.current.onTicket(null);}}/></label><button type="button" disabled={disabled||busy} onClick={()=>{const parsed=parseBasketballTicketCandidates(raw);if(parsed.length!==1){setError("请保留一张完整票面的文字后重新解析。");return;}setTickets(previous=>previous.map((ticket,index)=>index===selected?parsed[0]:ticket));chooseTicket(parsed[0],selected);setError("");}}>重新解析本张票面</button></details>
   </>}
  </section>;
 }

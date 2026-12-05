@@ -1,0 +1,22 @@
+.purchase-save-issues {
+  flex: 1 1 19rem;
+  min-width: 0;
+  max-width: 100%;
+  padding: .65rem 1rem;
+  border-inline-start: 3px solid #a96112;
+  border-radius: .35rem;
+  background: #fff6e8;
+  color: #603709;
+  text-align: start;
+  overflow-wrap: anywhere;
+  font-size: .94rem;
+}
+.purchase-save-issues strong { display: block; font-size: inherit; color: inherit; }
+.purchase-save-issues ul { display: grid; gap: .15rem; margin: .35rem 0 0; padding-inline-start: 1.2rem; list-style: disc; }
+.purchase-save-issues li { display: list-item; margin: 0; padding: 0; }
+.purchase-save-issues a { display: inline-block; color: #184c6c; padding-block: .22rem; text-decoration: underline; text-underline-offset: .16em; }
+.purchase-save-issues a:focus-visible { outline: 2px solid #226593; outline-offset: 2px; }
+@media (max-width: 600px) {
+  .purchase-save-issues { flex-basis: 100%; }
+  .purchase-save-issues a { padding-block: .42rem; }
+}

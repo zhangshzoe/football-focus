@@ -10,5 +10,5 @@ export function draftFromActualPurchase(record) {
     if(item.resultIdentityPending)match.resultIdentityPending=true;
     return {match,market:item.market,matchCode:item.matchId || '',picks:(item.picks?.length?item.picks:[{pick:item.pick,odd:item.odd}]).map(pick=>({pick:pick.pick,odd:pick.odd})),...(item.handicap!==undefined?{handicap:item.handicap}:{})};
   });
-  return structuredClone({date,purchasedAt:record.purchasedAt,multiplier:record.multiplier,amount:record.stake,note:record.note || '',legs,copiedFrom:{recordId:record.id,purchasedAt:record.purchasedAt,source}});
+  return structuredClone({date,purchasedAt:record.purchasedAt,...(record.purchasedAtPrecision?{purchasedAtPrecision:record.purchasedAtPrecision}:{}),multiplier:record.multiplier,amount:record.stake,note:record.note || '',legs,copiedFrom:{recordId:record.id,purchasedAt:record.purchasedAt,...(record.purchasedAtPrecision?{purchasedAtPrecision:record.purchasedAtPrecision}:{}),source}});
 }

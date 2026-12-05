@@ -11,6 +11,7 @@ import "./ai-detail.css";
 import "./reference-ui.css";
 import "./mobile-ui.css";
 import "./responsive-forecast.css";
+import "./purchase-save-issues.css";
 import BrowserStorageNotice from "./components/BrowserStorageNotice";
 
 const geistSans = Geist({

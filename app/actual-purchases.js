@@ -1,3 +1,4 @@
+import {normalizePurchaseTime} from "./purchase-time.js";
 import {settlePurchasePlan} from "./actual-plan-settlement.js";
 import { MARKET_META, PURCHASE_PLAN_DEFINITIONS } from './purchase-plan-engine.js';
 import { cashResult } from './purchase-doubling.js';
@@ -13,8 +14,8 @@ export function validateActualPurchase(value) {
   if (!value || typeof value !== 'object' || new TextEncoder().encode(JSON.stringify(value)).length > ACTUAL_PURCHASE_MAX_BYTES) fail('实购记录无效或内容过大');
   const record = JSON.parse(JSON.stringify(value));
   if (!isActualPurchaseId(record.id)) fail('实购编号必须为有效UUID');
-  if (typeof record.purchasedAt !== 'string' || !Number.isFinite(Date.parse(record.purchasedAt))) fail('购买时间无效');
-  record.purchasedAt = new Date(record.purchasedAt).toISOString();
+  const purchaseTime=normalizePurchaseTime(record.purchasedAt,record.purchasedAtPrecision);
+  record.purchasedAt=purchaseTime.purchasedAt;
   if (typeof record.note !== 'string' || record.note.length > 1000) fail('备注最多1000字');
   const s = record.source;
   const entryMode=record.entryMode || 'recommendation',custom=['manual','screenshot'].includes(entryMode);
@@ -24,7 +25,7 @@ export function validateActualPurchase(value) {
     const lineage=record.copiedFrom, historical=lineage?.source;
     const fields=['sourceId','sourceKind','batch','capturedAt','date','planId','planTitle'];
     if(!custom || !lineage || !isActualPurchaseId(lineage.recordId) || lineage.recordId.toLowerCase()===record.id.toLowerCase() || typeof lineage.purchasedAt!=='string' || !Number.isFinite(Date.parse(lineage.purchasedAt)) || !historical || !fields.every(k=>typeof historical[k]==='string' && historical[k].length>0 && historical[k].length<=500) || !['archive','legacy','manual','local','self-selected','screenshot'].includes(historical.sourceKind) || !date(historical.date) || !Number.isFinite(Date.parse(historical.capturedAt)))fail('复制来源无效');
-    copiedFrom={recordId:lineage.recordId,purchasedAt:new Date(lineage.purchasedAt).toISOString(),source:Object.fromEntries(fields.map(k=>[k,historical[k]]))};
+    copiedFrom={recordId:lineage.recordId,...normalizePurchaseTime(lineage.purchasedAt,lineage.purchasedAtPrecision),source:Object.fromEntries(fields.map(k=>[k,historical[k]]))};
   }
   if (!s || !['sourceId','sourceKind','batch','capturedAt','date','planId','planTitle'].every(k=>typeof s[k] === 'string' && s[k].length > 0 && s[k].length <= 500) || !date(s.date) || !Number.isFinite(Date.parse(s.capturedAt))) fail('推荐来源批次不完整');
   if (!(custom ? [entryMode==='manual'?'self-selected':'screenshot'] : ['archive','legacy','manual','local']).includes(s.sourceKind)) fail('推荐来源类型无效');
@@ -58,7 +59,7 @@ export function validateActualPurchase(value) {
   if (!Number.isSafeInteger(record.multiplier) || record.multiplier < 1) fail('投注倍数必须为正整数');
   const cents = count * 200 * record.multiplier;
   if (!Number.isSafeInteger(cents) || typeof record.stake !== 'number' || Math.round(record.stake * 100) !== cents || record.stake * 100 !== cents) fail('金额必须等于组合注数×2元×投注倍数');
-  return {id:record.id,...(record.entryMode ? {entryMode}:{}),...(copiedFrom?{copiedFrom}:{}),purchasedAt:record.purchasedAt,note:record.note,source:s,originalPlan:original,plan,multiplier:record.multiplier,stake:cents/100};
+  return {id:record.id,...(record.entryMode ? {entryMode}:{}),...(copiedFrom?{copiedFrom}:{}),...purchaseTime,note:record.note,source:s,originalPlan:original,plan,multiplier:record.multiplier,stake:cents/100};
 }
 
 export function settleActualPurchase(record, results, options = {}) {

@@ -59,7 +59,16 @@ test('user selects exact batch, saves locked odds and amount once, sees settled 
     const submit=async()=>act(async()=>document.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));
     assert.equal(requests.filter(r=>r.method==='POST').length,0);
     await select('推荐来源批次','batch-21');await select('购买组合','batch-21|had-safe-2');
+    await input('主队2 胜 成交赔率','');await input('实际投注倍数','');
+    const hintList=()=>document.querySelector('[aria-label="保存前待处理事项"]');
+    assert.equal(button('保存实购记录').disabled,true);
+    const oddsHint=[...hintList().querySelectorAll('a')].find(a=>/第 2 场.*周日002.*胜.*SP/.test(a.textContent));
+    assert.ok(oddsHint);await act(async()=>oddsHint.click());
+    assert.equal(document.activeElement.getAttribute('aria-label'),'主队2 胜 成交赔率');
+    await input('主队2 胜 成交赔率','2');
+    assert.doesNotMatch(hintList().textContent,/第 2 场/);assert.match(hintList().textContent,/投注倍数/);
     await input('实际投注倍数','100');await input('主队1 胜 成交赔率','2.5');
+    assert.equal(hintList(),null);assert.equal(button('保存实购记录').disabled,false);
     assert.match(document.querySelector('.actual-stake').textContent,/¥200.00/);
     await submit();assert.match(document.querySelector('[role="alert"]').textContent,/暂不可用/);
     const first=JSON.parse(requests.find(r=>r.method==='POST').body).record;

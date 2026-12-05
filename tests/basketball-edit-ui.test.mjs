@@ -66,6 +66,22 @@ test('basketball existing-ticket cancel leaves the original ticket unchanged and
  });
 });
 
+test('basketball edit save blockers focus the exact field and clear after correction',async()=>{
+ await withEditor(()=>{throw Error('no save expected');},async({input,confirm,button,byLabel,calls})=>{
+  let panel=document.querySelector('[aria-label="保存前待处理事项"]');
+  assert.match(panel.textContent,/尚未勾选/);
+  panel.querySelector('a').click();assert.equal(document.activeElement,byLabel('确认篮球票面信息'));
+  await input('第2场第1项成交SP','');await confirm();
+  panel=document.querySelector('[aria-label="保存前待处理事项"]');
+  const issue=[...panel.querySelectorAll('a')].find(a=>a.textContent.includes('第2场（周六305）第1项')&&a.textContent.includes('成交 SP'));
+  assert.ok(issue);issue.click();assert.equal(document.activeElement,byLabel('第2场第1项成交SP'));
+  assert.equal(button('保存修改').disabled,true);
+  await input('第2场第1项成交SP','1.8');await confirm();
+  assert.equal(document.querySelector('[aria-label="保存前待处理事项"]'),null);
+  assert.equal(button('保存修改').disabled,false);assert.equal(calls.length,0);
+ });
+});
+
 test('basketball edit 409 retains all user corrections and never reports a successful save',async()=>{
  await withEditor(()=>({ok:false,status:409,json:async()=>({error:'票单已在其他设备修改，请刷新后重试。'})}),async({record,calls,saved,byLabel,edit,confirm,click})=>{
   await edit();await confirm();await click('保存修改');

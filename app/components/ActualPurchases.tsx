@@ -5,8 +5,10 @@ import {readBrowserData} from "../browser-storage";
 import {PURCHASE_PLAN_STORAGE_KEY} from "../purchase-plan-engine.js";
 import {collectPurchaseSources, sourceForPurchase, loadActualPurchaseResults} from "../actual-purchase-sources.js";
 import {validateActualPurchase, settleActualPurchase} from "../actual-purchases.js";
+import {purchaseTimeLabel,purchaseTimeSortKey} from "../purchase-time.js";
 import {MARKET_META} from "../purchase-plan-engine.js";
 import ManualPurchaseEntry from "./ManualPurchaseEntry";
+import PurchaseSaveIssues from "./PurchaseSaveIssues.js";
 import FootballPhotoInput from "./FootballPhotoInput";
 
 type Data = Record<string, any>;
@@ -129,12 +131,22 @@ export default function ActualPurchases() {
   const plans=sources.filter(row=>row.planSet.date===day && row.sourceId===sourceId);
   const selected=sources.find(row=>row.key===key);
   const count=copies(draft), stake=count*2*Number(multiplier);
+  const recommendationIssues:{label:string,target:string}[]=[];
+  if(draft && selected){
+    if(loading || !ready)recommendationIssues.push({label:loading?"正在读取账号台账，请稍候":"账号台账尚未读取，请检查登录状态",target:"purchase-ledger-sync"});
+    draft.items.forEach((leg:Data,i:number)=>picks(leg).forEach((selection:Data,j:number)=>{
+      const odd=Number(selection.odd);
+      if(!Number.isFinite(odd) || odd<1)recommendationIssues.push({label:`第 ${i+1} 场 ${leg.matchId || ""} · ${selection.pick} 的成交 SP 须为有效数字且至少为 1`,target:`recommended-sp-${i}-${j}`});
+    }));
+    if(!purchasedAt)recommendationIssues.push({label:"请填写实际购买时间",target:"recommended-time"});
+    if(!Number.isSafeInteger(Number(multiplier)) || Number(multiplier)<1 || !Number.isSafeInteger(stake*100))recommendationIssues.push({label:"请核对实际投注倍数并填写有效正整数",target:"recommended-multiplier"});
+  }
   function choose(value:string) {
     const row=sources.find(item=>item.key===value);
     setKey(value);setDraft(row?clonePlan(row.plan):null);setMultiplier("1");setFormError("");setMessage("");draftId.current=crypto.randomUUID();
   }
   async function save(event:React.FormEvent) {
-    event.preventDefault();if(!selected || !draft || savingRef.current || !ready)return;
+    event.preventDefault();if(!selected || !draft || savingRef.current || !ready || recommendationIssues.length)return;
     setFormError("");setMessage("");
     try {
       const record=validateActualPurchase({id:draftId.current,purchasedAt:new Date(`${purchasedAt}:00+08:00`).toISOString(),note,
@@ -173,7 +185,7 @@ export default function ActualPurchases() {
     try{
       return {record,settlement:record.settlement || settleActualPurchase(record,results,{pendingIds})};
     }catch{return {record,settlement:{...record.plan,status:"field_pending",stake:record.stake,actualReturn:null,profit:null}};}
-  }).sort((a,b)=>b.record.purchasedAt.localeCompare(a.record.purchasedAt)),[records,results,pendingIds]);
+  }).sort((a,b)=>purchaseTimeSortKey(b.record).localeCompare(purchaseTimeSortKey(a.record))),[records,results,pendingIds]);
   const settledRows=settled.filter(row=>row.settlement.actualReturn!==null);
   const invested=records.reduce((sum,row)=>sum+row.stake,0);
   const returned=settledRows.reduce((sum,row)=>sum+row.settlement.actualReturn,0);
@@ -186,7 +198,7 @@ export default function ActualPurchases() {
   const reviewingPhoto=entryMode==="screenshot" && entryOpen && !!photoRequest;
   const overview=<>
     <div className="actual-summary" aria-label="实购汇总"><div><span>实际投入 · {records.length} 笔</span><strong>{ready?money(invested):"—"}</strong></div><div><span>已结算返还</span><strong>{ready?money(returned):"—"}</strong></div><div><span>已结算净收益</span><strong className={profit>0?"actual-win":""}>{ready?money(profit):"—"}</strong></div><div><span>待结算</span><strong>{ready?`${records.length-settledRows.length} 笔`:"—"}</strong></div></div>
-    <div className="actual-sync"><span>{loadedAt?`读取时间：${time(loadedAt)}`:"正在读取账号数据…"}</span><button type="button" disabled={loading || saving || childBusy || !!removing} onClick={()=>void load(true)}>{loading?"正在读取…":"刷新记录与赛果"}</button></div>
+    <div className="actual-sync" id="purchase-ledger-sync" tabIndex={-1}><span>{loadedAt?`读取时间：${time(loadedAt)}`:"正在读取账号数据…"}</span><button type="button" disabled={loading || saving || childBusy || !!removing} onClick={()=>void load(true)}>{loading?"正在读取…":"刷新记录与赛果"}</button></div>
     {unread.length>0 && <div className="actual-settlement-notice" role="status"><strong>有 {unread.length} 笔新结算 / 赛果更新</strong><span>其中 {unread.filter(row=>winning(row.settlement.status)).length} 笔中奖，详情见下方购买记录。</span></div>}
     {loadError && <p className="actual-error" role="alert">{loadError} 请使用已登录的网站账号后重试。</p>}
     {notices.map(text=><p className="actual-notice" key={text}>{text}</p>)}
@@ -208,11 +220,11 @@ export default function ActualPurchases() {
         {draft && selected && <>
           <div className="actual-ticket-summary" aria-label="推荐票面汇总"><div><span>过关方式</span><strong>{passLabel(draft)}</strong><small>{draft.items.length} 场比赛 · 每注包含全部场次</small></div><div><span>投注玩法</span><b>{planMarkets(draft)}</b><small>{selectionLabel(draft)} · 单倍 {count} 注</small></div><div><span>本次投入</span><strong>{Number.isFinite(stake)?money(stake):"—"}</strong><small>{count} 注 × ¥2 × {multiplier || "—"} 倍</small></div></div>
           <div className="actual-source"><b>{sourceForPurchase(selected).planTitle}</b><span>{selected.planSet.date} · {batch(sourceForPurchase(selected))} · 实际生成 {time(selected.planSet.generatedAt || selected.capturedAt)}</span><small>来源编号：{selected.sourceId}</small></div>
-          <div className="actual-purchase-legs">{draft.items.map((item:Data,index:number)=><div className="actual-leg" key={item.officialMatchId || index}><div><small>{item.matchId} · {item.league} · {time(item.kickoffAt)}</small><b>{item.home} <em>vs</em> {item.away}</b><span>{item.marketName || item.market}{item.market==="hhad" ? `（让球 ${item.handicap ?? "见原始推荐"}）` : ""}</span></div><div className="actual-odds">{picks(item).map((pick:Data,pickIndex:number)=><label key={pick.pick}>{pick.pick} · 成交 SP<input aria-label={`${item.home} ${pick.pick} 成交赔率`} type="number" min="1" step="0.01" required value={pick.odd} onChange={event=>setDraft(previous=>previous?{...previous,items:previous.items.map((leg:Data,i:number)=>i!==index?leg:{...leg,picks:leg.picks.map((selection:Data,j:number)=>j!==pickIndex?selection:{...selection,odd:event.target.value===""?"":Number(event.target.value)})})}:null)}/><small>推荐 @{picks(selected.plan.items[index])[pickIndex].odd}</small></label>)}</div></div>)}</div>
-          <div className="actual-form-grid actual-amounts"><label>购买时间（北京时间）<input aria-label="购买时间" type="datetime-local" required value={purchasedAt} onChange={event=>setPurchasedAt(event.target.value)}/></label><label>实际投注倍数<input aria-label="实际投注倍数" type="number" min="1" step="1" required value={multiplier} onChange={event=>setMultiplier(event.target.value)}/></label><div className="actual-stake"><span>购买金额</span><strong>{Number.isFinite(stake)?money(stake):"—"}</strong><small>{count} 注 × ¥2 × {multiplier || "—"} 倍</small></div></div>
+          <div className="actual-purchase-legs">{draft.items.map((item:Data,index:number)=><div className="actual-leg" key={item.officialMatchId || index}><div><small>{item.matchId} · {item.league} · {time(item.kickoffAt)}</small><b>{item.home} <em>vs</em> {item.away}</b><span>{item.marketName || item.market}{item.market==="hhad" ? `（让球 ${item.handicap ?? "见原始推荐"}）` : ""}</span></div><div className="actual-odds">{picks(item).map((pick:Data,pickIndex:number)=><label key={pick.pick}>{pick.pick} · 成交 SP<input aria-label={`${item.home} ${pick.pick} 成交赔率`} id={`recommended-sp-${index}-${pickIndex}`} type="number" min="1" step="any" required value={pick.odd} onChange={event=>setDraft(previous=>previous?{...previous,items:previous.items.map((leg:Data,i:number)=>i!==index?leg:{...leg,picks:leg.picks.map((selection:Data,j:number)=>j!==pickIndex?selection:{...selection,odd:event.target.value===""?"":Number(event.target.value)})})}:null)}/><small>推荐 @{picks(selected.plan.items[index])[pickIndex].odd}</small></label>)}</div></div>)}</div>
+          <div className="actual-form-grid actual-amounts"><label>购买时间（北京时间）<input id="recommended-time" aria-label="购买时间" type="datetime-local" required value={purchasedAt} onChange={event=>setPurchasedAt(event.target.value)}/></label><label>实际投注倍数<input id="recommended-multiplier" aria-label="实际投注倍数" type="number" min="1" step="1" required value={multiplier} onChange={event=>setMultiplier(event.target.value)}/></label><div className="actual-stake"><span>购买金额</span><strong>{Number.isFinite(stake)?money(stake):"—"}</strong><small>{count} 注 × ¥2 × {multiplier || "—"} 倍</small></div></div>
           <p className="actual-caption">单注成交组合赔率：{oddsRange(draft)}。多选组合按各注的命中赔率分别结算。</p>
           <label className="actual-note">备注（选填）<input aria-label="购买备注" maxLength={1000} value={note} onChange={event=>setNote(event.target.value)} placeholder="例如票号、购买渠道，便于核对"/></label>
-          <div className="actual-submit"><span>购买场次和选项沿用所选推荐；请按实际票面核对成交 SP。</span><button type="submit" className="actual-primary">{saving?"正在保存…":"保存实购记录"}</button></div>
+          <div className="actual-submit">{recommendationIssues.length?<PurchaseSaveIssues issues={recommendationIssues}/>:<span>购买场次和选项沿用所选推荐，请按实际票面核对成交 SP。</span>}<button type="submit" className="actual-primary" disabled={saving || recommendationIssues.length>0}>{saving?"正在保存…":"保存实购记录"}</button></div>
         </>}
       </fieldset></form>}
       </div>
@@ -221,7 +233,7 @@ export default function ActualPurchases() {
     {reviewingPhoto && overview}
     <section className="actual-ledger" aria-labelledby="actual-history"><header><div><h2 id="actual-history">购买记录 <span className="actual-count">{visible.length} 笔</span></h2><p>最新购买在前 · 复制并编辑后另存为新记录</p></div><div className="actual-filters"><label>查找记录<input aria-label="查找购买记录" type="search" value={search} placeholder="球队、日期、串关或来源" onChange={event=>setSearch(event.target.value)}/></label><label>结算状态<select aria-label="结算状态" value={filter} onChange={event=>setFilter(event.target.value)}><option value="all">全部记录</option><option value="pending">待结算</option><option value="won">中奖</option><option value="lost">未中奖</option></select></label></div></header>
       {!visible.length && <div className="actual-empty">{loading?"正在读取实购记录…":!ready?"登录并成功读取账号记录后可查看台账。":records.length?"此筛选下暂无记录。":"尚未登记真实购买，推荐不会自动转为实购记录。"}</div>}
-      {visible.map(({record,settlement})=><article className="actual-record" key={record.id} data-record-id={record.id}><header><div className="actual-record-heading"><div className="actual-record-kicker"><span className="actual-pass">{passLabel(record.plan)}</span><span>{selectionLabel(record.plan)} · {record.plan.items.length} 场 · 单倍 {copies(record.plan)} 注</span></div><h3>{planMarkets(record.plan)}</h3><small>购买于 {time(record.purchasedAt)}</small></div><div className="actual-record-state"><strong className={`actual-status ${winning(settlement.status)?"actual-win":settlement.actualReturn===null?"actual-pending":"actual-result"}`}>{statusLabels[settlement.status] || "待核验"}</strong><button className="actual-copy" type="button" disabled={loading || saving || childBusy || !!removing || !ready} onClick={()=>copyRecord(record)}>复制并编辑</button></div></header>
+      {visible.map(({record,settlement})=><article className="actual-record" key={record.id} data-record-id={record.id}><header><div className="actual-record-heading"><div className="actual-record-kicker"><span className="actual-pass">{passLabel(record.plan)}</span><span>{selectionLabel(record.plan)} · {record.plan.items.length} 场 · 单倍 {copies(record.plan)} 注</span></div><h3>{planMarkets(record.plan)}</h3><small>购买于 {purchaseTimeLabel(record)}</small></div><div className="actual-record-state"><strong className={`actual-status ${winning(settlement.status)?"actual-win":settlement.actualReturn===null?"actual-pending":"actual-result"}`}>{statusLabels[settlement.status] || "待核验"}</strong><button className="actual-copy" type="button" disabled={loading || saving || childBusy || !!removing || !ready} onClick={()=>copyRecord(record)}>复制并编辑</button></div></header>
         <div className="actual-record-values"><div><span>购买金额</span><b>{money(record.stake)}</b></div><div><span>实际倍数</span><b>{record.multiplier} 倍</b></div><div><span>按成交赔率返还</span><b className={winning(settlement.status)?"actual-win":""}>{money(settlement.actualReturn)}</b></div><div><span>净收益</span><b className={settlement.profit>0?"actual-win":""}>{money(settlement.profit)}</b></div></div>
         <div className="actual-record-source"><span>{["manual","screenshot"].includes(record.entryMode)?"录入来源":"推荐来源"}</span><b>{record.source.planTitle}</b><span>{record.source.date} · {batch(record.source)}</span>{record.copiedFrom && <span className="actual-copy-origin">由已保存记录复制 · 原始来源：{record.copiedFrom.source.date} · {batch(record.copiedFrom.source)} · {record.copiedFrom.source.planTitle}</span>}</div>
         {record.settlement?.unread && <div className="actual-record-unread"><span>{winning(settlement.status)?"这笔购买已中奖，请核对返奖。":"这笔购买的赛果 / 结算已更新。"}</span><button type="button" disabled={!!acknowledging} onClick={()=>void acknowledge(record)}>{acknowledging===record.id?"正在标记…":"已查看"}</button></div>}

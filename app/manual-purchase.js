@@ -29,7 +29,7 @@ export function matchTicketLeg(leg,matches,date) {
   return match;
 }
 
-export function makeManualPurchase({id,entryMode,date,purchasedAt,multiplier,amount,note='',legs,copiedFrom=/** @type {object | undefined} */(undefined)}) {
+export function makeManualPurchase({id,entryMode,date,purchasedAt,purchasedAtPrecision=/** @type {string | undefined} */(undefined),multiplier,amount,note='',legs,copiedFrom=/** @type {object | undefined} */(undefined)}) {
   if(!['manual','screenshot'].includes(entryMode))throw new Error('请选择自选或截图录入');
   if(!Array.isArray(legs) || !legs.length || legs.length>8)throw new Error('请选择1至8场比赛');
   const items=legs.map((leg,index)=>{
@@ -50,5 +50,5 @@ export function makeManualPurchase({id,entryMode,date,purchasedAt,multiplier,amo
   const label=entryMode==='screenshot'?'截图录入':'自选录入';
   const title=`${label} · ${items.length===1?'单关':`${items.length}串1`}`;
   const plan={id:'manual-ticket',title,status:'pending',items,betCount,stake:2*betCount};
-  return {id,entryMode,purchasedAt,note,multiplier:Number(multiplier),stake,...(copiedFrom?{copiedFrom:structuredClone(copiedFrom)}:{}),source:{sourceId:`manual-purchase-${id}`,sourceKind:entryMode==='screenshot'?'screenshot':'self-selected',batch:label,capturedAt:new Date().toISOString(),date,planId:plan.id,planTitle:title},originalPlan:structuredClone(plan),plan};
+  return {id,entryMode,purchasedAt,...(purchasedAtPrecision?{purchasedAtPrecision}:{}),note,multiplier:Number(multiplier),stake,...(copiedFrom?{copiedFrom:structuredClone(copiedFrom)}:{}),source:{sourceId:`manual-purchase-${id}`,sourceKind:entryMode==='screenshot'?'screenshot':'self-selected',batch:label,capturedAt:new Date().toISOString(),date,planId:plan.id,planTitle:title},originalPlan:structuredClone(plan),plan};
 }
