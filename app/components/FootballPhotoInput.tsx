@@ -9,7 +9,8 @@ function photo(data:DataTransfer|null){
 }
 function fileDrag(d:DataTransfer|null){return !!d&&(Array.from(d.types||[]).includes("Files")||!!d.files?.length||Array.from(d.items||[]).some(i=>i.kind==="file"));}
 const guidance="请复制图片本身或使用系统截图，再按 Ctrl+V（Mac 用 ⌘V）。也可选择本机图片。";
-export default function FootballPhotoInput({onFile,disabled=false}:{onFile:(f:File)=>void;disabled?:boolean}){
+export default function TicketPhotoInput({onFile,disabled=false,sport="football"}:{onFile:(f:File)=>void;disabled?:boolean;sport?:"football"|"basketball"}){
+ const title=sport==="basketball"?"篮球":"足球";
  const [notice,setNotice]=useState(""),[over,setOver]=useState(false),[reading,setReading]=useState(false);
  const [thumb,setThumb]=useState<{url:string;name:string}|null>(null);
  useEffect(()=>()=>{if(thumb)URL.revokeObjectURL(thumb.url);},[thumb]);
@@ -54,13 +55,13 @@ export default function FootballPhotoInput({onFile,disabled=false}:{onFile:(f:Fi
    }catch{if(job===seq.current)setNotice("浏览器未允许按钮读取剪贴板。"+guidance);}
    finally{if(job===seq.current)setReading(false);}
  }
- return <div ref={panel} className={"football-photo-intake"+(over?" is-dragging":"")} role="group" aria-label="导入足球票图片" tabIndex={0}
+ return <div ref={panel} className={"football-photo-intake"+(over?" is-dragging":"")} role="group" aria-label={"导入"+title+"票图片"} tabIndex={0}
    onDragOver={e=>{if(fileDrag(e.dataTransfer)&&!disabled)setOver(true);}} onDragLeave={e=>{if(!e.relatedTarget||!(e.relatedTarget instanceof Node)||!e.currentTarget.contains(e.relatedTarget))setOver(false);}}
    onDrop={e=>{setOver(false);if(!fileDrag(e.dataTransfer)){e.preventDefault();setNotice("拖入的是文字或链接。"+guidance);}}}>
-   <strong>从足球票照片生成实购草稿</strong><p>拖入照片，或粘贴截图。页面会填写场次、选项、成交 SP 和金额，你可以直接修改。</p>
-   <div className="football-photo-actions"><label className="football-file-button"><span>{thumb?"换一张照片":"选择票面照片"}</span><input aria-label="选择足球票图片" type="file" accept="image/png,image/jpeg,image/webp" disabled={disabled} onChange={e=>{const f=e.target.files?.[0];if(f)accept(f);e.target.value="";}}/></label><button type="button" disabled={disabled||reading} onClick={()=>void clipboard()}>{reading?"正在读取剪贴板…":"粘贴图片"}</button></div>
+   <strong>{"从"+title+"票照片生成实购草稿"}</strong><p>拖入照片，或粘贴截图。页面会填写场次、选项、成交 SP 和金额，你可以直接修改。</p>
+   <div className="football-photo-actions"><label className="football-file-button"><span>{thumb?"换一张照片":"选择票面照片"}</span><input aria-label={"选择"+title+"票图片"} type="file" accept="image/png,image/jpeg,image/webp" disabled={disabled} onChange={e=>{const f=e.target.files?.[0];if(f)accept(f);e.target.value="";}}/></label><button type="button" disabled={disabled||reading} onClick={()=>void clipboard()}>{reading?"正在读取剪贴板…":"粘贴图片"}</button></div>
    <small>JPG、PNG、WebP · 最大 10 MB · 支持 Ctrl+V 或 ⌘V · 照片在本机识别</small>{notice&&<p role="status">{notice}</p>}
-   {thumb&&<div className="football-photo-received"><img src={thumb.url} alt="刚导入的足球票预览"/><span>{thumb.name}</span></div>}
+   {thumb&&<div className="football-photo-received"><img src={thumb.url} alt={"刚导入的"+title+"票预览"}/><span>{thumb.name}</span></div>}
  </div>;
 }
 

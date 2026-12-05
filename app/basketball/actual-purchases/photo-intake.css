@@ -1,0 +1,12 @@
+.bl-photo-intake .football-photo-intake{display:grid;gap:.5rem;padding:clamp(14px,2.5vw,24px);min-width:0;border:2px dashed #bb7b50;border-radius:12px;background:#fff9f2}
+.bl-photo-intake .football-photo-intake.is-dragging{background:#fff0d8;border-color:#803c16}
+.bl-photo-intake strong{font-size:1.15rem;color:var(--accent)}
+.bl-photo-intake .football-photo-actions,.bl-photo-intake .football-photo-received{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap}
+.bl-photo-intake .football-file-button{display:inline-flex;align-items:center;justify-content:center;position:relative;overflow:hidden;border-radius:8px;background:#803c16;color:white;padding:.55rem .9rem;cursor:pointer}
+.bl-photo-intake .football-file-button:focus-within{outline:3px solid #a85216;outline-offset:2px}
+.bl-photo-intake .football-file-button input[type=file]{position:absolute;inset:0;opacity:0;cursor:pointer;height:100%}
+.bl-photo-intake .football-photo-received img{width:72px;height:72px;object-fit:contain;background:white;border-radius:6px}
+.bl-photo-intake .football-photo-received span{min-width:0;overflow-wrap:anywhere}
+.basketball-ticket-scan:empty{display:none}
+.basketball-ticket-scan details summary{cursor:pointer;color:var(--accent);padding:.35rem 0}
+.bl-photo-tools img,.bl-photo-tools canvas{max-width:100%}

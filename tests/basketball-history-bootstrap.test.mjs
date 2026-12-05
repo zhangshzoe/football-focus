@@ -1,0 +1,20 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import ts from 'typescript';
+test('basketball archive schema supports future batches through the normal history projection',async()=>{
+ const initial=JSON.parse(await readFile(new URL('../data/basketball-history-index.json',import.meta.url),'utf8'));
+ assert.equal(initial.schemaVersion,1);assert.equal(initial.sport,'basketball');
+ for(const key of ['records','results','attempts'])assert.equal(Array.isArray(initial[key]),true);
+ assert.ok(initial.updatedAt===null||Number.isFinite(Date.parse(initial.updatedAt)));
+ const date='2027-02-06',capturedAt=date+'T09:00:00Z';
+ const matches=[1,2].map(n=>({id:String(n),matchNum:'周六30'+n,salesDate:date,kickoffAt:date+'T12:00:00Z',league:'合成联赛',home:'主队'+n,away:'客队'+n,markets:{mnl:{key:'mnl',line:null,options:[{code:'h',label:'主胜',odd:1.8}]}}}));
+ const batch={recordId:'synthetic-future-batch',date,slot:'1700',capturedAt,contentHash:'synthetic-only',snapshot:{matches},plans:[{id:'synthetic-plan',baseStake:2,legs:matches.map(m=>({matchId:m.id,matchNum:m.matchNum,home:m.home,away:m.away,kickoffAt:m.kickoffAt,marketKey:'mnl',line:null,options:m.markets.mnl.options}))}]};
+ const history={schemaVersion:1,sport:'basketball',records:[batch],results:[],attempts:[],updatedAt:capturedAt};
+ let code=ts.transpileModule(await readFile(new URL('../app/api/basketball/history/route.ts',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
+ code=code.replace(/import history from [^;]+;/,'const history='+JSON.stringify(history)+';').replace("'../../../basketball/settlement.js'",JSON.stringify(new URL('../app/basketball/settlement.js',import.meta.url).href));
+ const {GET}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
+ const response=await GET(),body=await response.json();
+ assert.equal(response.status,200);assert.match(response.headers.get('cache-control'),/no-store/);assert.equal(body.records.length,1);
+ assert.equal(body.records[0].recordId,batch.recordId);assert.equal(body.records[0].capturedAt,capturedAt);assert.equal(body.records[0].plans[0].status,'pending');assert.equal(body.records[0].plans[0].returnAmount,null);assert.equal(body.records[0].snapshot,undefined);
+});

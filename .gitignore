@@ -47,3 +47,4 @@ data/saved-purchase-trials/
 
 # Private real-purchase records remain local or in per-user D1 storage.
 data/actual-purchases/
+data/basketball-actual-purchases/
