@@ -2,7 +2,7 @@
 /**
  * @param {File} file
  * @param {{crop?:{x:number,y:number,width:number,height:number},rotation?:0|90|180|270,onProgress?:(text:string)=>void,signal?:AbortSignal}} options Crop is normalized in the rotated preview.
- * @returns {Promise<{text:string,confidence:number,texts?:string[],regionCount?:number,autoCropped?:boolean,roiEvidence?:Array<Array<{matchCode:string,sourceText?:string,text:string,confidence?:number}>>,ticketRects?:Array<{x:number,y:number,width:number,height:number}>}>}
+ * @returns {Promise<{text:string,confidence:number,texts?:string[],readings?:Array<Array<{text:string,confidence:number,method:string}>>,regionCount?:number,autoCropped?:boolean,roiEvidence?:Array<Array<{matchCode:string,sourceText?:string,text:string,confidence?:number}>>,ticketRects?:Array<{x:number,y:number,width:number,height:number}>}>}
  */
 export async function recognizeTicket(file,{crop,rotation=0,onProgress=()=>{},signal}={}) {
  if(!file||!['image/jpeg','image/png','image/webp'].includes(file.type))throw new Error('请选择 JPEG、PNG 或 WebP 图片');
@@ -20,7 +20,7 @@ export async function recognizeTicket(file,{crop,rotation=0,onProgress=()=>{},si
   if(closed)throw new Error('识别已取消');
   const data=await file.arrayBuffer();
   if(closed)throw new Error('识别已取消');
-  worker=new Worker('/ocr/ticket-worker.js?v=20261205-football-sp2');
+  worker=new Worker('/ocr/ticket-worker.js?v=20261206-football-draft');
   return await new Promise((resolve,reject)=>{
    worker.onerror=()=>reject(new Error('本地OCR资源加载失败，请刷新后重试'));
    worker.onmessage=({data})=>{if(closed)return;if(data.progress){refreshTimeout();onProgress(data.progress);}else if(data.error)reject(new Error(data.error));else if(data.result)resolve(data.result);};

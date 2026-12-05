@@ -194,3 +194,46 @@ test('synthetic damaged football OCR ambiguous multiplier letter needs independe
  for(const damaged of [raw.replace('合计100元','合计100'),raw.replace('共2注','共1注'),raw.replace('25售','26售'),raw.replace('共2注','未识别')])assert.equal(parseTicketText(damaged).multiplier,undefined);
  for(const complex of [raw.replace('3x1 25售','3x4 25售'),raw.replace('3x142注','3x4注'),raw+'\n2串1'])assert.equal(parseTicketText(complex).unsupportedPass,true);
 });
+
+test('partial legal tickets remain separately correctable from complex or conflicting passes',()=>{
+ const partial=parseTicketText('竞彩足球混合过关\n过关方式 2x1 50倍 合计100元\n周六023 胜平负 负@1.320元');
+ assert.equal(partial.unsupportedPass,true);assert.equal(partial.passReviewKind,'incomplete');assert.equal(partial.passType,'2串1');assert.equal(partial.legs.length,1);
+ assert.ok(!partial.warnings.some(x=>x.startsWith('不支持此过关')));
+ assert.equal(parseTicketText('周六023 胜平负 负@1.320元').passReviewKind,'incomplete');
+ for(const raw of ['3串4','胆拖 2串1','2串1\n3串1','2串1\n周六023 胜平负 负@1.320元\n周六023 比分 1:1@5.5元']){
+  const p=parseTicketText(raw);assert.equal(p.unsupportedPass,true);assert.equal(p.passReviewKind,'unsupported');
+ }
+ const good=parseTicketText('单关 11倍 合计22元\n周六023 总进球 (2)@3.900元');assert.equal(good.passReviewKind,undefined);
+});
+
+test('spaced field labels and fixed-width match code stay bound to the printed ticket',()=>{
+ const p=parseTicketText('竞彩足球总进球数\n第2612041期\n过 关 方 式\n1场-单场固定 11倍 合计\n22元\n第1场周 五 0 0 2\n主队:海城甲队 Vs 客队:山城乙队\n(2)@3.900元\n本票最高可能固定奖金85.80元\n单 倍 注 数:单场*1注\n26/12/04 19 : 30 : 50');
+ assert.equal(p.passType,'单关');assert.equal(p.unsupportedPass,false);assert.equal(p.amount,22);assert.equal(p.multiplier,11);assert.equal(p.printedBetCount,1);assert.equal(p.printedBetCountEvidence,'printed-footer-count');
+ assert.equal(p.legs[0].matchCode,'周五002');assert.deepEqual(p.legs[0].picks,[{pick:'2球',odd:3.9}]);assert.equal(p.purchasedAt,'2026-12-04T11:30:50.000Z');
+ assert.ok(p.checks.every(c=>c.status==='verified'));
+});
+
+test('independent footer counts expose inconsistent OCR before accepting a complete draft',()=>{
+ const p=parseTicketText('竞彩足球胜平负\n单关 10倍 合计20元\n周六023 胜平负 负@1.320元\n单倍注数:单场*2注;共1注');
+ assert.equal(p.reviewRequired,true);assert.equal(p.checks.find(c=>c.code==='footer-count').status,'mismatch');
+ assert.equal(p.printedBetCount,1);assert.equal(p.printedFooterBetCount,2);
+});
+
+test('mixed handicap draw and two score selections form a two-bet accumulator with verified prices',()=>{
+ const source=`竞彩足球混合过关
+第2702061期
+过关方式 2x1 20倍 合计80元
+第1场周六016 让球胜平负 主队受让1球
+主队:海城甲队 Vs 客队:山城乙队
+平@3.220元
+第2场周六027 比分
+主队:湖城丙队 Vs 客队:林海丁队
+(1:1)@7.500元+(1:2)@6.750元
+本票最高可能固定奖金:966.00元
+单倍注数:2x1*2注;共2注`;
+ for(const raw of [source,source.replace('周六016','周 六 0 1 6').replace('周六027','周 六 0 2 7').replace('过关方式 ','过 关 方 式\n')]){
+  const p=parseTicketText(raw);assert.equal(p.passType,'2串1');assert.equal(p.unsupportedPass,false);assert.equal(p.amount,80);assert.equal(p.multiplier,20);assert.equal(p.printedBetCount,2);assert.equal(p.printedReturn,966);
+  assert.equal(p.date,'2027-02-06');assert.equal(p.dateEvidence,'issue-inferred');assert.equal(p.purchasedAt,undefined);
+  assert.equal(p.legs[0].handicap,'+1');assert.deepEqual(p.legs.map(l=>l.picks),[[{pick:'让平',odd:3.22}],[{pick:'1:1',odd:7.5},{pick:'1:2',odd:6.75}]]);assert.ok(p.checks.every(c=>c.status==='verified'));assert.notEqual(p.reviewRequired,true);
+ }
+});

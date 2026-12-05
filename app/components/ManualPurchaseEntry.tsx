@@ -3,9 +3,11 @@ import {useEffect,useMemo,useRef,useState} from "react";
 import {MARKET_META} from "../purchase-plan-engine.js";
 import {collectManualMatches,makeManualPurchase,matchTicketLeg} from "../manual-purchase.js";
 import {validateActualPurchase} from "../actual-purchases.js";
-import {parseTicketText,parseTicketTextCandidates} from "../ticket-text-parser.js";
+import {parseTicketText} from "../ticket-text-parser.js";
+import {readTicketPanel} from "../ticket-panel-reading.js";
 import {recognizeTicket} from "../ticket-ocr.js";
 import {checkEditedTicket} from "../ticket-live-check.js";
+import {ticketDraftIssues} from "../ticket-draft-review.js";
 import {draftFromActualPurchase} from "../actual-purchase-copy.js";
 import TicketImageCropper,{type TicketCrop} from "./TicketImageCropper";
 
@@ -110,10 +112,11 @@ export default function ManualPurchaseEntry({mode,sources,enabled,onSaved,onBusy
     catch(reason){setCatalogError(reason instanceof Error?reason.message:"最新赛程读取失败");}finally{clearTimeout(timer);setLoading(false);}
   }
   function applyParsed(parsed:Data){
-    setImported(parsed);setWarnings(parsed.warnings || []);setUnsupported(Boolean(parsed.unsupportedPass));setRecognizedPass(parsed.passType || "");
+    setImported(parsed);setWarnings(parsed.warnings || []);setUnsupported(Boolean(parsed.unsupportedPass && parsed.passReviewKind!=="incomplete"));setRecognizedPass(parsed.passType || "");
     setDate(parsed.date || "");
     setPurchasedAt(parsed.purchasedAt?new Date(Date.parse(parsed.purchasedAt)+8*3600000).toISOString().slice(0,19):"");
-    setMultiplier(parsed.multiplier===undefined?"":String(parsed.multiplier));setAmount(parsed.amount===undefined?"":String(parsed.amount));
+    const draftAmount=parsed.amount ?? (parsed.calculatedAmountEvidence==="printed-count-and-multiplier"?parsed.calculatedAmount:undefined);
+    setMultiplier(parsed.multiplier===undefined?"":String(parsed.multiplier));setAmount(draftAmount===undefined?"":String(draftAmount));
     setLegs(parsed.previewOnly?[]:(parsed.legs || []).map((leg:Data)=>({...leg,uid:crypto.randomUUID(),match:parsed.date?matchTicketLeg(leg,matches,parsed.date):null,matchCode:leg.matchCode,market:leg.market || "",picks:(leg.picks || []).map((pick:Data)=>({...pick,odd:pick.odd===undefined?"":pick.odd}))})));
     changed();recordId.current=crypto.randomUUID();
   }
@@ -148,7 +151,7 @@ export default function ManualPurchaseEntry({mode,sources,enabled,onSaved,onBusy
       const result=await recognizeTicket(file,{crop:region || undefined,rotation:angle as 0|90|180|270,signal:control.signal,onProgress:(value:string)=>{if(!control.signal.aborted)setProgress(value);}});
       if(control.signal.aborted)return;
       const parts=result.texts?.length?result.texts:[result.text];
-      const candidates=parts.flatMap((part,i)=>{const parsed=parseTicketTextCandidates(part,result.roiEvidence?.[i]);return (parsed.length?parsed:[parseTicketText("")]).map(ticket=>({...ticket,rect:result.ticketRects?.[i],angle}));});
+      const candidates=parts.flatMap((part,i)=>{const parsed=readTicketPanel(part,result.roiEvidence?.[i],result.readings?.[i]);return (parsed.length?parsed:[parseTicketText("")]).map(ticket=>({...ticket,rect:result.ticketRects?.[i],angle}));});
       setTickets(candidates);setSavedTickets([]);setSelectedTicket(0);
       setRawText(candidates[0].rawText || "");applyParsed(candidates[0]);setProgress(candidates.length>1?`识别到 ${candidates.length} 张候选票，请逐张核对。若数量与照片不同，可框选单张完整票面重试。`:"识别完成，请逐项核对。模糊字段可框选重识或手动修正。");
     }catch(reason){if(!control.signal.aborted){setProgress("");setError(reason instanceof Error?reason.message:"图片识别失败，请换清晰图片或使用手动录入");}}
@@ -159,6 +162,7 @@ export default function ManualPurchaseEntry({mode,sources,enabled,onSaved,onBusy
   const selectedLegs=legs.filter(leg=>leg.match).length;
   const needsLegReview=(leg:Data)=>mode==="screenshot" && !!leg.review?.reasons?.length;
   const outstanding=legs.filter(leg=>needsLegReview(leg) && !leg.reviewed).length;
+  const draftIssues=mode==="screenshot" && imported && !basketballPreview?ticketDraftIssues({date,purchasedAt,passType:recognizedPass,blocked:unsupported,legs,amount,multiplier,printedCount:imported.printedBetCount}):[];
   const liveCheck=mode==="screenshot" && imported && !unsupported && !basketballPreview?checkEditedTicket(legs,recognizedPass,imported.printedBetCount,amount,multiplier,imported.printedReturn):null;
   const selectionLabel=legs.some(leg=>leg.picks.length>1)?"复式 · 每场可多选":"单式 · 每场单选";
   const stepOffset=mode==="screenshot"?1:0;
@@ -172,6 +176,7 @@ export default function ManualPurchaseEntry({mode,sources,enabled,onSaved,onBusy
       if(!date || !purchasedAt)throw new Error("请补齐竞彩销售日和实际购买时间");
       if(mode==="screenshot" && (!imported || unsupported || !recognizedPass))throw new Error("当前票面过关方式无法可靠识别，请在识别原文核对后重新解析；复杂过关请拆成独立票录入");
       if(mode==="screenshot" && recognizedPass && recognizedPass!==actualPass)throw new Error(`识别过关方式为${recognizedPass}，与当前${actualPass}不一致，请核对原文后重新解析`);
+      if(draftIssues.length)throw new Error("请先核对草稿中的"+draftIssues.join("、"));
       const record=attempt.current || validateActualPurchase(makeManualPurchase({id:recordId.current,entryMode:mode,date,purchasedAt:new Date(`${purchasedAt.length===16?purchasedAt+":00":purchasedAt}+08:00`).toISOString(),multiplier:Number(multiplier),amount,note,legs,...(copiedFrom?{copiedFrom}:{})}));
       attempt.current=record;lock.current=true;setSaving(true);
       const body=await request("/api/actual-purchases",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({record})});
@@ -193,20 +198,26 @@ export default function ManualPurchaseEntry({mode,sources,enabled,onSaved,onBusy
         <small>支持 JPG、PNG、WebP，单张最大 10 MB。图片仅在当前设备识别。请核对印刷金额与成交 SP 后再保存。</small>
       </div>}
       {photoRequest!==undefined&&<div><h3 className="actual-step-heading">1. 核对足球票照片</h3><p>{imageFile?"已收到 "+imageFile.name+"，可在下方查看或框选票面。":"请在本页顶部选择、拖入或粘贴足球票照片。"}</p></div>}
-      {preview && <TicketImageCropper src={preview} crop={crop} rotation={rotation} disabled={saving||ocrBusy} onCrop={setCrop} onRotate={setRotation}/>}
-      {imageFile && <button className="actual-primary" type="button" disabled={saving||ocrBusy} onClick={()=>void readImage()}>{crop?"识别框选票面":"重新识别整张照片"}</button>}
+      {preview && <details className="ticket-text"><summary>查看、旋转或框选原票重识</summary><TicketImageCropper src={preview} crop={crop} rotation={rotation} disabled={saving||ocrBusy} onCrop={setCrop} onRotate={setRotation}/>
+        {imageFile && <button type="button" disabled={saving||ocrBusy} onClick={()=>void readImage()}>{crop?"识别框选票面":"重新识别整张照片"}</button>}</details>}
       {progress && <p role="status">{progress}</p>}{ocrBusy && <button type="button" onClick={()=>{ocr.current?.abort();setProgress("识别已取消");}}>取消识别</button>}
     </section>}
     {mode==="screenshot" && tickets.length>0 && <div className="ticket-candidates" aria-label="识别票面选择">{tickets.map((ticket,index)=><button type="button" key={index} disabled={saving || ocrBusy} aria-pressed={selectedTicket===index} onClick={()=>chooseTicket(index)}>第 {index+1} 张 · {ticket.sport==="basketball"?"篮球 · ":""}{ticket.passType || "待核对"} · {ticket.amount===undefined?"金额待核对":`¥${ticket.amount}`}{savedTickets.includes(index)?" · 已保存":""}</button>)}</div>}
-    {mode==="screenshot" && imported && <p className="actual-notice">票面日期：{imported.date || "未识别"}{imported.dateEvidence==="issue-inferred"?"（由期号推断，请核对）":""} · 过关 {recognizedPass || "待核对"} · {imported.multiplier ?? "—"} 倍 · 印刷金额 ¥{imported.amount ?? "—"}{imported.printedReturn!==undefined?` · 票面最高奖金 ¥${imported.printedReturn}`:""}。未印出购买时间时，请自行填写。</p>}
-    {mode==="screenshot" && imported?.amount===undefined && imported?.calculatedAmount!==undefined && <p className="actual-notice">印刷金额未读出。按票面注数和倍数计算为 ¥{imported.calculatedAmount}，请与原票核对。</p>}
+    {mode==="screenshot" && imported && !basketballPreview && <section className="ticket-auto-draft" aria-label="实购记录草稿" aria-live="polite">
+      <header><h3>实购记录草稿</h3><b>{savedTickets.includes(selectedTicket)?"已保存":draftIssues.length?"待核对":"可确认保存"}</b></header>
+      <p>{date || "销售日待补"}{date && date===imported.date && imported.dateEvidence==="issue-inferred"?"（按期号）":""} · {recognizedPass||"过关待补"} · {multiplier?multiplier+" 倍":"倍数待补"} · {amount?"¥"+Number(amount).toFixed(2):"金额待补"}{imported.printedReturn!==undefined?` · 票面最高奖金 ¥${Number(imported.printedReturn).toFixed(2)}`:""}</p>
+      {legs.length>0 && <ol>{legs.map((leg,index)=><li key={leg.uid}><strong>{leg.match?.matchId || leg.matchCode || "第"+(index+1)+"场"} {(leg.match?.home||leg.home||"")}{(leg.match?.away||leg.away)?" vs "+(leg.match?.away||leg.away):""}</strong><span>{meta[leg.market]?.name||"玩法待补"}{leg.market==="hhad"&&leg.handicap!==undefined?"（主队 "+leg.handicap+"）":""} · {leg.picks.length?leg.picks.map((p:Data)=>p.pick+" @ "+(Number(p.odd)>1?Number(p.odd).toFixed(3):"SP 待核对")).join(" / "):"选项待补"}</span></li>)}</ol>}
+      {draftIssues.length>0?<p><strong>待核对</strong>　{draftIssues.join(" · ")}</p>:<p>请对照原票核对后保存。</p>}
+      {!unsupported && (!imported.passType || imported.passReviewKind==="incomplete") && <label>票面过关方式<select aria-label="核对票面过关方式" value={recognizedPass} onChange={e=>{changed();setRecognizedPass(e.target.value);}}><option value="">按原票选择</option>{["单关",...Array.from({length:7},(_,i)=>(i+2)+"串1")].map(p=><option key={p}>{p}</option>)}</select></label>}
+    </section>}
+    {mode==="screenshot" && imported?.amount===undefined && imported?.calculatedAmount!==undefined && <p className="actual-notice">印刷金额未读出，草稿中的 ¥{imported.calculatedAmount} 来自票面注数 × 2 元 × 倍数，请与原票核对。</p>}
     {mode==="screenshot" && tickets.length>0 && <details className="ticket-text"><summary>核对识别原文与过关方式</summary><label>识别文字<textarea aria-label="识别文字" value={rawText} onChange={event=>{setRawText(event.target.value);changed();setImported(null);}}/></label><button type="button" disabled={saving || ocrBusy} onClick={()=>applyText(rawText)}>重新解析文字</button><p>只修改当前这张票的文字。若为胆拖、任选或多种过关组合，请拆成独立票核对。</p></details>}
     {mode==="screenshot" && imported && imported.checks?.length>0 && <details className="ticket-text" open={imported.checks.some((check:Data)=>check.status!=="verified")}>
       <summary>原始识别与印刷票面校验</summary><ul>{imported.checks.map((check:Data)=><li key={check.code}><b>{check.status==="verified"?"一致":check.status==="mismatch"?"不一致":"待核对"}</b> · {check.message}</li>)}</ul>
     </details>}
     {preview && tickets[selectedTicket]?.rect && <TicketPhotoDetail key={selectedTicket} src={preview} rect={tickets[selectedTicket].rect} angle={tickets[selectedTicket].angle}/>}
-    {warnings.filter(warning=>!imported?.checks?.some((c:Data)=>c.message===warning)).map((warning,index)=><p className="actual-notice" key={index}>{warning}</p>)}
-    {unsupported && !basketballPreview && <p className="actual-error" role="alert">票面尚未完整识别，或包含暂不支持的过关方式。请框选单张完整票面重试，也可核对识别原文后重新解析。</p>}
+    {warnings.length>0 && <details className="ticket-text"><summary>查看识别提示</summary><ul>{warnings.filter(warning=>!imported?.checks?.some((c:Data)=>c.message===warning)).map((warning,index)=><li key={index}>{warning}</li>)}</ul></details>}
+    {unsupported && !basketballPreview && <p className="actual-error" role="alert">票面有冲突或包含暂不支持的过关方式。请框选单张完整票面重试，或核对识别原文后重新解析。</p>}
     {basketballPreview && <section className="manual-leg" aria-label="篮球票面预览">
       <h3>篮球票面核对</h3>
       <p>篮球票仅供核对，不计入足球实购和收益。</p>
@@ -225,7 +236,8 @@ export default function ManualPurchaseEntry({mode,sources,enabled,onSaved,onBusy
       {catalogError && <p className="actual-notice">{catalogError}</p>}
       {legs.map((leg,index)=><section className="manual-leg" key={leg.uid} aria-label={`自选第${index+1}场`}><header><b>第 {index+1} 场 {leg.matchCode && <small>· 票面 {leg.matchCode}</small>}</b><button type="button" onClick={()=>{changed();setLegs(previous=>previous.filter((_,i)=>i!==index));}}>移除此场</button></header><div className="manual-leg-fields"><label>购买场次<select aria-label={`第${index+1}场赛事`} value={leg.match?.key || ""} required onChange={event=>changeLeg(index,{match:matches.find(match=>match.key===event.target.value) || null})}><option value="">请匹配真实赛事</option>{matches.filter(match=>!legs.some((other,i)=>i!==index && other.match?.officialMatchId===match.officialMatchId)).map(match=><option key={match.key} value={match.key}>{match.matchId} · {match.home} vs {match.away} · {match.league}</option>)}</select></label><label>投注玩法<select aria-label={`第${index+1}场玩法`} value={leg.market} required onChange={event=>changeLeg(index,{market:event.target.value,picks:[]})}><option value="">请选择玩法</option>{Object.entries(meta).map(([id,market])=><option key={id} value={id}>{market.name}</option>)}</select></label></div>
         {needsLegReview(leg) && <aside className="ticket-leg-review" aria-label={`第${index+1}场待核对`}><strong>{leg.reviewed?"本场已人工核对":"本场需核对"}</strong><ul>{leg.review.reasons.map((reason:string,i:number)=><li key={i}>{reason}</li>)}</ul>{leg.review.raw && <details><summary>查看本场识别文字</summary><pre>{leg.review.raw}</pre></details>}</aside>}
-        {(leg.home || leg.away) && <p className="actual-caption">票面球队：{leg.home || "待核对"} vs {leg.away || "待核对"}</p>}
+        {(leg.home || leg.away) && <p className="actual-caption">票面球队　{leg.home || "待核对"} vs {leg.away || "待核对"}</p>}
+        {mode==="screenshot" && !leg.match && leg.matchCode && matches.filter(m=>m.matchId===leg.matchCode&&!legs.some(l=>l.match?.key===m.key)).map(m=><button key={m.key} type="button" onClick={()=>changeLeg(index,{match:m})}>核对并选用同编号赛事 · {m.home} vs {m.away}</button>)}
         {leg.match && <p className="actual-caption">{leg.match.home} vs {leg.match.away} · {leg.match.kickoffAt ? new Date(leg.match.kickoffAt).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false}) : "开球时间待补"}</p>}
         {leg.market==="hhad" && <label className="ticket-handicap">票面主队让球（让1球填 -1，受让1球填 +1）<input aria-label={`第${index+1}场票面让球`} type="number" step="1" min="-20" max="20" required value={String(leg.handicap ?? (mode==="screenshot"?"":leg.match?.handicap) ?? "").replace(/^\+/,"")} onChange={event=>changeLeg(index,{handicap:event.target.value})}/>{leg.handicap!==undefined && leg.match?.handicap!==undefined && Number(leg.handicap)!==Number(leg.match.handicap) && <small>票面让球与赛事目录不同，请核对后保存；结算以确认的票面让球为准。</small>}</label>}
         <div className="manual-picks" role="group" aria-label={`第${index+1}场投注结果`}>{meta[leg.market]?.labels.map(label=><button key={label} type="button" aria-pressed={leg.picks.some((pick:Data)=>pick.pick===label)} onClick={()=>changeLeg(index,{picks:leg.picks.some((pick:Data)=>pick.pick===label)?leg.picks.filter((pick:Data)=>pick.pick!==label):[...leg.picks,{pick:label,odd:""}]})}>{label}</button>)}</div>
@@ -253,7 +265,7 @@ export default function ManualPurchaseEntry({mode,sources,enabled,onSaved,onBusy
       <label className="actual-note">备注（选填）<input aria-label="自选备注" maxLength={1000} value={note} onChange={event=>{changed();setNote(event.target.value);}}/></label>
       <h3 className="actual-step-heading">{stepOffset+3}. 核对并保存</h3>
       <label className="manual-confirm"><input aria-label="确认票面信息" type="checkbox" checked={confirmed} onChange={event=>setConfirmed(event.target.checked)}/>我已核对比赛、所选结果、过关方式、成交 SP、金额和倍数，与实际票面一致。</label>
-      <div className="actual-submit"><span>{initialRecord?"保存为新记录，原记录保持不变。":"保存真实购买记录；不执行购票。"}</span><button type="submit" className="actual-primary" disabled={!enabled || !confirmed || outstanding>0 || !legs.length || unsupported || (mode==="screenshot" && (!imported || !recognizedPass || savedTickets.includes(selectedTicket)))}>{saving?"正在保存…":initialRecord?"确认并另存新记录":"确认并保存实购"}</button></div>
+      <div className="actual-submit"><span>{initialRecord?"保存为新记录，原记录保持不变。":"核对后保存到个人台账。"}</span><button type="submit" className="actual-primary" disabled={!enabled || !confirmed || outstanding>0 || draftIssues.length>0 || !legs.length || unsupported || (mode==="screenshot" && (!imported || !recognizedPass || savedTickets.includes(selectedTicket)))}>{saving?"正在保存…":initialRecord?"确认并另存新记录":"确认并保存实购"}</button></div>
     </fieldset></form>}
     {error && <p className="actual-error" role="alert">{error}</p>}{message && <p className="actual-success" role="status">{message}</p>}
   </div>;

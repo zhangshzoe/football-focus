@@ -1,5 +1,5 @@
 // All decoding, preprocessing and recognition remains inside local, terminable workers.
-importScripts('/ocr/tesseract.min.js','/ocr/ticket-image.js?v=20261205-ticket-columns','/ocr/ticket-price-rows.js?v=20261205-price-rows');
+importScripts('/ocr/tesseract.min.js','/ocr/ticket-image.js?v=20261206-complete-paper','/ocr/ticket-price-rows.js?v=20261206-symbol-prices');
 async function prepare(data,rotation,crop,readFooterDates){
  const bitmap=await createImageBitmap(new Blob([data]));
  try{
@@ -60,8 +60,12 @@ async function prepare(data,rotation,crop,readFooterDates){
    footers.push(new Uint8Array(await (await footer.convertToBlob({type:'image/png'})).arrayBuffer()));
   }else footers.push(null);
   }
-  return {images,footers,fallbacks,shadowImages,ticketRects:fullRegions.map(r=>({x:(g.x+r.x*g.cropWidth)/g.width,y:(g.y+r.y*g.cropHeight)/g.height,width:r.width*g.cropWidth/g.width,height:r.height*g.cropHeight/g.height})),autoCropped:regions.length>1||regions[0].y>0};
+  return {images,footers,fallbacks,shadowImages,skews:fullRegions.map(r=>TicketOcrImage.deskew(preview,r)),ticketRects:fullRegions.map(r=>({x:(g.x+r.x*g.cropWidth)/g.width,y:(g.y+r.y*g.cropHeight)/g.height,width:r.width*g.cropWidth/g.width,height:r.height*g.cropHeight/g.height})),autoCropped:regions.length>1||regions[0].y>0};
  }finally{bitmap.close();}
+}
+async function correctTextAngle(bytes,degrees){
+ const bitmap=await createImageBitmap(new Blob([bytes]));
+ try{const angle=degrees*Math.PI/180,c=Math.abs(Math.cos(angle)),s=Math.abs(Math.sin(angle)),canvas=new OffscreenCanvas(Math.ceil(bitmap.width*c+bitmap.height*s),Math.ceil(bitmap.width*s+bitmap.height*c)),ctx=canvas.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.translate(canvas.width/2,canvas.height/2);ctx.rotate(angle);ctx.drawImage(bitmap,-bitmap.width/2,-bitmap.height/2);return new Uint8Array(await(await canvas.convertToBlob({type:'image/png'})).arrayBuffer());}finally{bitmap.close();}
 }
 self.onmessage=async({data:message})=>{
  let worker,numericWorker,numericUnavailable=false,reviewing=false,position='';
@@ -70,28 +74,40 @@ self.onmessage=async({data:message})=>{
   self.postMessage({progress:'正在处理票面…'});
   const images=await prepare(data,rotation,crop,message.readFooterDates!==false);
   worker=await Tesseract.createWorker('chi_sim',1,{workerPath:new URL('/ocr/worker.min.js',self.location.origin).href,corePath:new URL('/ocr/core',self.location.origin).href,langPath:new URL('/ocr/lang',self.location.origin).href,workerBlobURL:false,errorHandler:()=>{},logger:event=>{const labels={'loading tesseract core':'加载识别引擎','initializing tesseract':'初始化识别','loading language traineddata':'加载本地模型','initializing api':'初始化识别','recognizing text':reviewing?'复核票面文字':'识别票面文字'};self.postMessage({progress:`${position}${labels[event.status]||'正在识别'} ${Math.round((event.progress||0)*100)}%`});}});
-  const recognized=[],roiEvidence=[];
+  const recognized=[],roiEvidence=[],readings=[],roiReadings=[];
   for(let index=0;index<images.images.length;index++){
    reviewing=false;position=images.images.length>1?'第 '+(index+1)+' / '+images.images.length+' 张 · ':'';
    self.postMessage({progress:images.images.length>1?`正在识别第 ${index+1} / ${images.images.length} 张票…`:'正在识别票面文字…'});
    await worker.setParameters({tessedit_pageseg_mode:'3',preserve_interword_spaces:'1'});
    let bestImage=images.fallbacks[index];
    let best=(await worker.recognize(bestImage,{rotateAuto:true},{blocks:true})).data;
+   const candidates=[{result:best,image:bestImage,method:'whole-ticket-auto'}];
    self.postMessage({progress:'正在复核票面文字…'});
    reviewing=true;
    await worker.setParameters({tessedit_pageseg_mode:'6'});
    const alternate=(await worker.recognize(images.fallbacks[index],{rotateAuto:true},{blocks:true})).data;
+   candidates.push({result:alternate,image:images.fallbacks[index],method:'whole-ticket-block'});
    if(TicketOcrImage.score(alternate)>TicketOcrImage.score(best))best=alternate;
    if(TicketOcrImage.score(best)<130){
     const shadow=(await worker.recognize(images.shadowImages[index],{rotateAuto:true},{blocks:true})).data;
+    candidates.push({result:shadow,image:images.shadowImages[index],method:'shadow-normalized-block'});
     if(TicketOcrImage.score(shadow)>TicketOcrImage.score(best)){best=shadow;bestImage=images.shadowImages[index];}
    }
    if(TicketOcrImage.score(best)<130){
     const cropped=(await worker.recognize(images.images[index],{rotateAuto:true},{blocks:true})).data;
+    candidates.push({result:cropped,image:images.images[index],method:'ticket-body-block'});
     if(TicketOcrImage.score(cropped)>TicketOcrImage.score(best)){best=cropped;bestImage=images.images[index];}
    }
-   const rows=TicketOcrPriceRows.rows(best);
-   const evidence=[];
+   if(TicketOcrImage.score(best)<130&&images.skews[index]){
+    self.postMessage({progress:position+'正在校正倾斜文字…'});
+    const alignedImage=await correctTextAngle(images.fallbacks[index],images.skews[index]);
+    const aligned=(await worker.recognize(alignedImage,{rotateAuto:false},{blocks:true})).data;
+    candidates.push({result:aligned,image:alignedImage,method:'text-line-deskew-block'});
+    if(TicketOcrImage.score(aligned)>TicketOcrImage.score(best)){best=aligned;bestImage=alignedImage;}
+   }
+   readings.push(candidates.map(c=>({text:c.result.text||'',confidence:c.result.confidence||0,method:c.method})));
+   const rows=candidates.flatMap(candidate=>TicketOcrPriceRows.rows(candidate.result).map(row=>({...row,candidate}))).slice(0,18);
+   const evidence=[],attempts=[];
    if(rows.length&&!numericUnavailable){
     try{
     self.postMessage({progress:position+'正在放大复读选项和赔率…'});
@@ -99,19 +115,22 @@ self.onmessage=async({data:message})=>{
     await numericWorker.setParameters({tessedit_pageseg_mode:'7',tessedit_char_whitelist:''});
     for(const row of rows){
      try{
-     const box=row.bbox,pad=Math.max(4,Math.round((box.y1-box.y0)*.16));
+     const box=row.numberBbox||row.bbox,pad=Math.max(2,Math.round((box.y1-box.y0)*.08));
      // Tesseract's boxes belong to its deskewed image. Apply the same exact
      // deskew before its rectangle crop, rather than cropping the original.
      const rectangle={left:Math.max(0,box.x0-pad),top:Math.max(0,box.y0-pad),width:Math.round(box.x1-box.x0+pad*2),height:Math.round(box.y1-box.y0+pad*2)};
-     await numericWorker.setParameters({tessedit_char_whitelist:row.isolatedPrice?'0123456789.@':''});
-     const read=(await numericWorker.recognize(bestImage,{rotateRadians:best.rotateRadians||0,rectangle})).data;
+     await numericWorker.setParameters({tessedit_char_whitelist:row.isolatedPrice?'0123456789.':''});
+     const read=(await numericWorker.recognize(row.candidate.image,{rotateRadians:row.candidate.result.rotateRadians||0,rectangle})).data;
      const text=read.text.trim();
-     if(read.confidence>=80&&/^@?\d{1,3}\.\d{2,3}$/.test(text))evidence.push({...row,text,confidence:read.confidence,method:'isolated-numeric-row'});
+     const {candidate,...context}=row;
+     attempts.push({matchCode:row.matchCode,pick:row.pick,sourceText:row.sourceText,text,confidence:read.confidence||0,readingMethod:candidate.method,markerExcluded:Boolean(row.numberBbox),separatorAssumed:Boolean(row.separatorAssumed)});
+     if(read.confidence>=80&&/^@?\d{1,3}\.\d{2,3}$/.test(text))evidence.push({...context,text,confidence:read.confidence,method:'isolated-numeric-row',readingMethod:candidate.method,markerExcluded:Boolean(row.numberBbox),separatorAssumed:Boolean(row.separatorAssumed)});
      }catch{ /* A failed optional rectangle leaves the original ticket intact. */ }
     }
     }catch{numericUnavailable=true;if(numericWorker){try{await numericWorker.terminate();}catch{}numericWorker=null;}}
    }
    roiEvidence.push(evidence);
+   roiReadings.push(attempts);
    if(images.footers[index]){
     self.postMessage({progress:'正在核对票尾打印时间…'});
     try{const footer=(await worker.recognize(images.footers[index],{rotateAuto:true})).data;
@@ -120,7 +139,7 @@ self.onmessage=async({data:message})=>{
    recognized.push(best);
   }
   const texts=recognized.map(item=>item.text||'');
-  self.postMessage({result:{text:texts.join('\n\n'),texts,confidence:recognized.reduce((sum,item)=>sum+(item.confidence||0),0)/recognized.length,regionCount:texts.length,ticketRects:images.ticketRects,roiEvidence,autoCropped:images.autoCropped}});
+  self.postMessage({result:{text:texts.join('\n\n'),texts,confidence:recognized.reduce((sum,item)=>sum+(item.confidence||0),0)/recognized.length,regionCount:texts.length,ticketRects:images.ticketRects,readings,roiEvidence,roiReadings,autoCropped:images.autoCropped}});
  }catch(error){self.postMessage({error:String(error?.message||error)});}finally{if(worker)await worker.terminate();if(numericWorker)await numericWorker.terminate();}
 };
 

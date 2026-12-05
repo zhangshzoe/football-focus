@@ -49,6 +49,31 @@ test('warm yellow paper alone cannot be mistaken for a red security band',()=>{
  for(let i=0;i<image.data.length;i+=4)image.data.set([224,200,148,255],i);
  assert.deepEqual(regions(image),[{x:0,y:0,width:1,height:1}]);
 });
+test('a faded sloping band cannot crop the header and first match off a portrait ticket',()=>{
+ const image=photo(600,1000,[{x:545,y:610,w:20,h:390}]);
+ for(let y=0;y<420;y++)for(let x=0;x<600;x++)image.data.set([50,110,190,255],(y*600+x)*4);
+ for(let y=420;y<1000;y++)for(let x=100;x<540;x++)image.data.set([224,200,148,255],(y*600+x)*4);
+ const [ticket]=regions(image);
+ assert.ok(ticket.y>.35&&ticket.y<.42);
+ assert.equal(ticket.y+ticket.height,1);
+ assert.equal(ticket.width,1);
+});
+test('warm portrait paper remains locatable when its band is outside the photo',()=>{
+ const image=photo(600,1000);
+ for(let y=0;y<500;y++)for(let x=0;x<600;x++)image.data.set([50,110,190,255],(y*600+x)*4);
+ for(let y=500;y<1000;y++)for(let x=80;x<600;x++)image.data.set([224,200,148,255],(y*600+x)*4);
+ const [ticket]=regions(image);
+ assert.ok(ticket.y>.44&&ticket.y<.5);
+});
+test('text alignment estimates the photographed line angle without rotating a blank image',()=>{
+ const im=photo(400,600);
+ assert.equal(globalThis.TicketOcrImage.deskew(im,{x:0,y:0,width:1,height:1}),0);
+ for(let row=120;row<480;row+=35)for(let x=40;x<350;x++)for(let k=0;k<3;k++){
+  const y=Math.round(row+x*.045)+k;im.data.set([30,30,30,255],(y*400+x)*4);
+ }
+ const correction=globalThis.TicketOcrImage.deskew(im,{x:0,y:0,width:1,height:1});
+ assert.ok(correction<-1.5&&correction>-3.5);
+});
 test('footer contributes only a single valid printed timestamp',()=>{
  const {printedDate}=globalThis.TicketOcrImage;
  assert.equal(printedDate('感谢您贡献21.00元\n26/12/04 19:30:50\n1234567890'),'2026-12-04 19:30:50');

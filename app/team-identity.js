@@ -30,6 +30,7 @@ const aliasGroups={
  "racingSantander":["桑坦德","桑坦德竞技"],
  "frosinone":["弗洛西诺","弗罗西诺内"],
  "brentford":["布伦特","布伦特福德"],
+ "manchesterCity":["曼城","曼彻斯特城"],
  "astonVilla":["维拉","阿斯顿维拉"],
  "nottinghamForest":["诺丁汉","诺丁汉森林"],
  "ipswichTown":["伊普斯","伊普斯维奇"],
