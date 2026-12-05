@@ -137,3 +137,22 @@
 .ticket-auto-draft{border:1px solid #a8cbb7;border-left:4px solid #28734f;background:#f6fbf8;border-radius:8px;padding:14px 16px;color:#183b2e;margin:12px 0}
 .ticket-auto-draft header{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.ticket-auto-draft h3{font-size:1.12rem;margin:0}.ticket-auto-draft header b{color:#285541;font-size:.9rem}
 .ticket-auto-draft ol{list-style:none;margin:8px 0;padding:0}.ticket-auto-draft li{padding:7px 0;border-top:1px solid #d6e3db;display:grid;gap:3px;overflow-wrap:anywhere}.ticket-auto-draft p{margin:7px 0}.ticket-auto-draft label{display:flex;gap:8px;align-items:center}
+.football-photo-intake>strong{font-size:1.12rem;line-height:1.45;color:#154c39}
+.football-photo-actions .football-file-button{position:relative;display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:7px 18px;border-radius:8px;background:#176149;color:white;font-weight:700;cursor:pointer;overflow:hidden}
+.football-file-button input[type=file]{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}
+.football-file-button:focus-within{outline:3px solid #247d62;outline-offset:3px}
+.ticket-review-form{padding:clamp(12px,2vw,24px);background:#f6faf8;scroll-margin-block-start:6rem}
+.ticket-review-form fieldset{min-width:0;margin:0;padding:0;border:0}
+.ticket-review-form .ticket-review-heading{align-items:flex-start;border-bottom:1px solid #c5dacf;padding-bottom:.65rem}
+.ticket-review-form .ticket-review-heading h3{font-size:1.22rem}.ticket-review-heading>b{padding:.22rem .65rem;border:1px solid #abcdbb;background:white;border-radius:20px;white-space:nowrap}
+.ticket-review-total{font-weight:650;font-variant-numeric:tabular-nums}.ticket-review-issues{border-inline-start:3px solid #bc761b;background:#fff6e7;color:#68400c;padding:.55rem .75rem;border-radius:4px}
+.ticket-review-form .actual-form-grid>label,.ticket-review-form .manual-catalog>label,.ticket-review-form .actual-odds label,.ticket-review-form .manual-leg-fields label,.ticket-review-form .actual-note{display:grid;gap:.3rem;align-items:start;min-width:0}
+.ticket-review-form .ticket-review-leg{background:#fff;border:1px solid #c9dacf;padding:clamp(10px,1.5vw,18px);margin:12px 0;min-width:0}
+.ticket-leg-summary{display:flex;align-items:baseline;gap:.3rem .85rem;flex-wrap:wrap}.ticket-leg-summary strong{font-size:1.03rem;color:#183e2e}.ticket-leg-summary span{color:#49675b;font-size:.93rem}
+.ticket-review-leg .actual-odds{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:.6rem}
+.ticket-review-form input:not([type=checkbox]),.ticket-review-form select{box-sizing:border-box;max-width:100%;min-width:0;min-height:42px}
+.ticket-review-form .ticket-field-missing small,.ticket-review-form .ticket-field-missing{color:#77460c}.ticket-review-form .ticket-field-missing input{border-color:#b17427;background:#fffaf0}
+.ticket-review-form .ticket-correction{margin:.5rem 0}.ticket-review-form summary{cursor:pointer;font-weight:650;color:#21583f;padding:.45rem 0}
+.ticket-review-form .ticket-reviewed,.ticket-review-form .manual-confirm{align-items:flex-start;justify-content:flex-start;font-size:.94rem}.ticket-review-form label input[type=checkbox]{width:1.1rem;height:1.1rem;flex:none;margin-top:.18rem}
+.ticket-review-form .actual-submit{padding-top:.75rem;border-top:1px solid #d0dfd5}
+@media(max-width:600px){.ticket-review-form .actual-form-grid{grid-template-columns:1fr 1fr}.ticket-review-form .actual-form-grid>label:first-child{grid-column:1/-1}.ticket-review-form .actual-form-grid>label:last-child{grid-column:auto}.ticket-review-form .ticket-review-heading{gap:.5rem}.ticket-review-form .actual-submit{display:grid;gap:.5rem}.ticket-review-form .actual-submit button{width:100%}.ticket-review-form input,.ticket-review-form select{font-size:16px}}

@@ -68,7 +68,7 @@ test('football photo selection, drop and paste read once, preserve review and re
   await act(async()=>document.querySelector('input[aria-label="确认票面信息"]').click());
   assert.equal(button('确认并保存实购').disabled,true,'local preview cannot bypass account permission');
   await render({enabled:true});await upload('cancel.jpg');assert.equal(calls.length,7);await act(async()=>button('取消识别').click());assert.equal(calls[6].options.signal.aborted,true);
-  await act(async()=>calls[6].resolve({text:text('9.99'),confidence:90}));assert.equal(amount().value,'','cancelled OCR never restores a draft');
+  await act(async()=>calls[6].resolve({text:text('9.99'),confidence:90}));assert.equal(amount(),null,'cancelled OCR never renders an editable purchase form');assert.equal(document.querySelector('form[aria-label="实购记录草稿"]'),null);
   await upload('unmount.jpg');await act(async()=>root.unmount());root=null;assert.equal(calls[7].options.signal.aborted,true);
   let ignored;await act(async()=>{ignored=event('paste','clipboardData',clipboard(image('after.jpg')),document.getElementById('outside'));});assert.equal(ignored.defaultPrevented,false);assert.equal(calls.length,8);
   assert.equal(revoked.length,serial,'all previews are released');

@@ -57,9 +57,9 @@ export default function FootballPhotoInput({onFile,disabled=false}:{onFile:(f:Fi
  return <div ref={panel} className={"football-photo-intake"+(over?" is-dragging":"")} role="group" aria-label="导入足球票图片" tabIndex={0}
    onDragOver={e=>{if(fileDrag(e.dataTransfer)&&!disabled)setOver(true);}} onDragLeave={e=>{if(!e.relatedTarget||!(e.relatedTarget instanceof Node)||!e.currentTarget.contains(e.relatedTarget))setOver(false);}}
    onDrop={e=>{setOver(false);if(!fileDrag(e.dataTransfer)){e.preventDefault();setNotice("拖入的是文字或链接。"+guidance);}}}>
-   <strong>导入足球票图片</strong><p>将照片拖到本页，或截图后直接粘贴。收到图片即在本机识别，核对后才会入账。</p>
-   <div className="football-photo-actions"><label>选择图片<input aria-label="选择足球票图片" type="file" accept="image/png,image/jpeg,image/webp" disabled={disabled} onChange={e=>{const f=e.target.files?.[0];if(f)accept(f);e.target.value="";}}/></label><button type="button" disabled={disabled||reading} onClick={()=>void clipboard()}>{reading?"正在读取剪贴板…":"粘贴图片"}</button></div>
-   <small>JPG、PNG、WebP · 最大 10 MB　|　Windows 用 Ctrl+V，Mac 用 ⌘V</small>{notice&&<p role="status">{notice}</p>}
+   <strong>从足球票照片生成实购草稿</strong><p>拖入照片，或粘贴截图。页面会填写场次、选项、成交 SP 和金额，你可以直接修改。</p>
+   <div className="football-photo-actions"><label className="football-file-button"><span>{thumb?"换一张照片":"选择票面照片"}</span><input aria-label="选择足球票图片" type="file" accept="image/png,image/jpeg,image/webp" disabled={disabled} onChange={e=>{const f=e.target.files?.[0];if(f)accept(f);e.target.value="";}}/></label><button type="button" disabled={disabled||reading} onClick={()=>void clipboard()}>{reading?"正在读取剪贴板…":"粘贴图片"}</button></div>
+   <small>JPG、PNG、WebP · 最大 10 MB · 支持 Ctrl+V 或 ⌘V · 照片在本机识别</small>{notice&&<p role="status">{notice}</p>}
    {thumb&&<div className="football-photo-received"><img src={thumb.url} alt="刚导入的足球票预览"/><span>{thumb.name}</span></div>}
  </div>;
 }

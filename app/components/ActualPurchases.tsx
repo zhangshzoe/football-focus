@@ -183,17 +183,21 @@ export default function ActualPurchases() {
     return search.trim().toLowerCase().split(/\s+/).every(term=>text.includes(term));
   });
   const unread=settled.filter(row=>row.record.settlement?.unread);
-  return <div className="actual-page">
-    <header className="actual-intro"><div><span>真实购买 · 账号私有</span><h1>实购台账</h1><p>从推荐、自选场次或彩票截图登记购买，锁定票面并核对赛果。</p></div><a href="/recommendations">查看今日推荐</a></header>
-    <FootballPhotoInput disabled={saving||childSaving} onFile={file=>{
-      initialViewApplied.current=true;setCopyDraft(null);setFormError("");setMessage("");setEntryOpen(true);setEntryMode("screenshot");setPhotoRequest({id:++photoSequence.current,file});
-    }}/>
+  const reviewingPhoto=entryMode==="screenshot" && entryOpen && !!photoRequest;
+  const overview=<>
     <div className="actual-summary" aria-label="实购汇总"><div><span>实际投入 · {records.length} 笔</span><strong>{ready?money(invested):"—"}</strong></div><div><span>已结算返还</span><strong>{ready?money(returned):"—"}</strong></div><div><span>已结算净收益</span><strong className={profit>0?"actual-win":""}>{ready?money(profit):"—"}</strong></div><div><span>待结算</span><strong>{ready?`${records.length-settledRows.length} 笔`:"—"}</strong></div></div>
     <div className="actual-sync"><span>{loadedAt?`读取时间：${time(loadedAt)}`:"正在读取账号数据…"}</span><button type="button" disabled={loading || saving || childBusy || !!removing} onClick={()=>void load(true)}>{loading?"正在读取…":"刷新记录与赛果"}</button></div>
     {unread.length>0 && <div className="actual-settlement-notice" role="status"><strong>有 {unread.length} 笔新结算 / 赛果更新</strong><span>其中 {unread.filter(row=>winning(row.settlement.status)).length} 笔中奖，详情见下方购买记录。</span></div>}
     {loadError && <p className="actual-error" role="alert">{loadError} 请使用已登录的网站账号后重试。</p>}
     {notices.map(text=><p className="actual-notice" key={text}>{text}</p>)}
-    <section className={`actual-panel${entryOpen?"":" actual-panel-collapsed"}`} aria-labelledby="actual-entry"><header><div><h2 id="actual-entry" tabIndex={-1}>{copyDraft?"复制并编辑购买记录":"登记实际购买"}</h2><p>{entryOpen?"选择场次与过关方式，核对票面后保存。":"从推荐、手动选场或彩票截图登记；已保存记录可复制后微调。"}</p></div><button type="button" className={entryOpen?"":"actual-primary"} aria-expanded={entryOpen} aria-controls="actual-entry-body" onClick={()=>{initialViewApplied.current=true;setEntryOpen(value=>!value);}}>{entryOpen?"收起录入":"＋ 新增购买"}</button></header>
+  </>;
+  return <div className="actual-page">
+    <header className="actual-intro"><div><span>真实购买 · 账号私有</span><h1>实购台账</h1><p>从推荐、自选场次或彩票截图登记购买，锁定票面并核对赛果。</p></div><a href="/recommendations">查看今日推荐</a></header>
+    <FootballPhotoInput disabled={saving||childSaving} onFile={file=>{
+      initialViewApplied.current=true;setCopyDraft(null);setFormError("");setMessage("");setEntryOpen(true);setEntryMode("screenshot");setPhotoRequest({id:++photoSequence.current,file});
+    }}/>
+    {!reviewingPhoto && overview}
+    <section className={`actual-panel${entryOpen?"":" actual-panel-collapsed"}`} aria-labelledby="actual-entry"><header><div><h2 id="actual-entry" tabIndex={-1}>{copyDraft?"复制并编辑购买记录":reviewingPhoto?"核对票面并入账":"登记实际购买"}</h2><p>{reviewingPhoto?"草稿只在当前页面编辑，确认保存后才计入账号。":entryOpen?"选择场次与过关方式，核对票面后保存。":"从推荐、手动选场或彩票截图登记；已保存记录可复制后微调。"}</p></div><button type="button" className={entryOpen?"":"actual-primary"} aria-expanded={entryOpen} aria-controls="actual-entry-body" onClick={()=>{initialViewApplied.current=true;setEntryOpen(value=>!value);}}>{entryOpen?"收起录入":"＋ 新增购买"}</button></header>
       <div id="actual-entry-body" hidden={!entryOpen}>
       <div className="actual-entry-modes" role="group" aria-label="实购录入方式">{([["recommendation","选择推荐批次"],["manual","手动选择场次"],["screenshot","彩票截图识别"]] as const).map(([value,label])=><button key={value} type="button" aria-pressed={entryMode===value} disabled={saving || childBusy} onClick={()=>{initialViewApplied.current=true;if(value!==entryMode)setPhotoRequest(null);setCopyDraft(null);setEntryMode(value);}}>{label}</button>)}</div>
       {entryMode!=="recommendation" ? <ManualPurchaseEntry key={copyDraft?.token || entryMode} mode={entryMode} photoRequest={entryMode==="screenshot"?photoRequest:undefined} onSaving={setChildSaving} initialRecord={copyDraft?.record} onCancelCopy={()=>setCopyDraft(null)} sources={sources} enabled={ready && !loading} onBusy={setChildBusy} onSaved={record=>{setRecords(previous=>[record,...previous.filter(row=>row.id!==record.id)]);if(copyDraft){setCopyDraft(null);setChildBusy(false);setEntryOpen(false);setMessage("已另存为一笔新实购记录，原记录保持不变。");}}}/> : <form onSubmit={event=>void save(event)}><fieldset disabled={saving || loading || !ready}>
@@ -214,6 +218,7 @@ export default function ActualPurchases() {
       </div>
     </section>
     {formError && <p className="actual-error" role="alert">{formError}</p>}{message && <p className="actual-success" role="status">{message}</p>}
+    {reviewingPhoto && overview}
     <section className="actual-ledger" aria-labelledby="actual-history"><header><div><h2 id="actual-history">购买记录 <span className="actual-count">{visible.length} 笔</span></h2><p>最新购买在前 · 复制并编辑后另存为新记录</p></div><div className="actual-filters"><label>查找记录<input aria-label="查找购买记录" type="search" value={search} placeholder="球队、日期、串关或来源" onChange={event=>setSearch(event.target.value)}/></label><label>结算状态<select aria-label="结算状态" value={filter} onChange={event=>setFilter(event.target.value)}><option value="all">全部记录</option><option value="pending">待结算</option><option value="won">中奖</option><option value="lost">未中奖</option></select></label></div></header>
       {!visible.length && <div className="actual-empty">{loading?"正在读取实购记录…":!ready?"登录并成功读取账号记录后可查看台账。":records.length?"此筛选下暂无记录。":"尚未登记真实购买，推荐不会自动转为实购记录。"}</div>}
       {visible.map(({record,settlement})=><article className="actual-record" key={record.id} data-record-id={record.id}><header><div className="actual-record-heading"><div className="actual-record-kicker"><span className="actual-pass">{passLabel(record.plan)}</span><span>{selectionLabel(record.plan)} · {record.plan.items.length} 场 · 单倍 {copies(record.plan)} 注</span></div><h3>{planMarkets(record.plan)}</h3><small>购买于 {time(record.purchasedAt)}</small></div><div className="actual-record-state"><strong className={`actual-status ${winning(settlement.status)?"actual-win":settlement.actualReturn===null?"actual-pending":"actual-result"}`}>{statusLabels[settlement.status] || "待核验"}</strong><button className="actual-copy" type="button" disabled={loading || saving || childBusy || !!removing || !ready} onClick={()=>copyRecord(record)}>复制并编辑</button></div></header>
