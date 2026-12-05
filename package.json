@@ -22,12 +22,14 @@
     "format": "prettier --write app/sporttery-official.ts app/calibration-service.ts app/purchase-plan-engine.js app/asian-market.js app/prediction-input.js app/prediction-model.js app/total-goals-evaluation.js",
     "format:check": "prettier --check app/sporttery-official.ts app/calibration-service.ts app/purchase-plan-engine.js app/asian-market.js app/prediction-input.js app/prediction-model.js app/total-goals-evaluation.js",
     "audit:data-footprint": "node scripts/audit-data-footprint.mjs",
-    "db:generate": "drizzle-kit generate"
+    "db:generate": "drizzle-kit generate",
+    "prebuild": "node scripts/prepare-ticket-ocr.mjs"
   },
   "dependencies": {
     "drizzle-orm": "0.45.2",
     "react": "19.2.6",
-    "react-dom": "19.2.6"
+    "react-dom": "19.2.6",
+    "tesseract.js": "7.0.0"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "1.37.1",
@@ -56,7 +58,9 @@
     "typescript-eslint": "8.59.3",
     "vinext": "1.0.0-beta.2",
     "vite": "8.0.13",
-    "wrangler": "4.92.0"
+    "wrangler": "4.92.0",
+    "@tesseract.js-data/chi_sim": "1.0.0",
+    "@tesseract.js-data/eng": "1.0.0"
   },
   "type": "module"
 }

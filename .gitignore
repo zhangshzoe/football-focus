@@ -44,3 +44,6 @@ yarn-error.log*
 *.log
 *.tsbuildinfo
 data/saved-purchase-trials/
+
+# Private real-purchase records remain local or in per-user D1 storage.
+data/actual-purchases/

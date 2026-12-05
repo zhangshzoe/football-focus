@@ -91,6 +91,13 @@ export async function GET(request:Request){
   const bundledPurchaseSnapshots=Array.isArray(bundledIndex.purchasePlanSnapshots)?bundledIndex.purchasePlanSnapshots:[];
   const diskPurchaseSnapshots=await readPurchaseSnapshotsFromDisk();
   const purchasePlanSnapshots=Array.from(new Map([...bundledPurchaseSnapshots,...diskPurchaseSnapshots].filter(record=>record&&typeof record==="object"&&"snapshotId" in record).map(record=>[String(record.snapshotId),record])).values()).map(withoutDuplicateTickets).sort((a,b)=>String(b.capturedAt||"").localeCompare(String(a.capturedAt||"")));
+  if(view==="purchase-matches"){
+    const date=new URL(request.url).searchParams.get("date") || "";
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(date))return NextResponse.json({error:"请选择有效销售日"},{status:400});
+    const {collectManualMatches}=await import("../../manual-purchase.js");
+    const matches=collectManualMatches({archive:{snapshots:bundledSnapshots,purchasePlanSnapshots}}).filter(match=>match.salesDate===date);
+    return NextResponse.json({matches},{headers:{"Cache-Control":"no-store, max-age=0"}});
+  }
   if(view==="recommendations")return NextResponse.json({snapshots:[],purchasePlanSnapshots,resultCache:{...bundledResultCache,...verifiedResultCache},persistenceStatus:durableProjection.status,persistenceError:durableProjection.error||null,storage:diskPurchaseSnapshots.length?"disk+bundle-index":"bundle-index"},{headers:{"Cache-Control":"no-store, max-age=0"}});
   let disk:Array<ReturnType<typeof toSnapshot>>=[];
   try{

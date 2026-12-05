@@ -1,0 +1,12 @@
+import {mkdir,copyFile,readdir} from 'node:fs/promises';
+import {join,resolve} from 'node:path';
+const root=resolve(import.meta.dirname,'..'),out=join(root,'public','ocr');
+await mkdir(join(out,'core'),{recursive:true});await mkdir(join(out,'lang'),{recursive:true});
+await mkdir(join(out,'licenses'),{recursive:true});
+await copyFile(join(root,'node_modules/tesseract.js/LICENSE.md'),join(out,'licenses/tesseract.js.LICENSE.md'));
+await copyFile(join(root,'node_modules/tesseract.js-core/LICENSE'),join(out,'licenses/tesseract.js-core.LICENSE'));
+await copyFile(join(root,'node_modules/tesseract.js/dist/worker.min.js'),join(out,'worker.min.js'));
+await copyFile(join(root,'node_modules/tesseract.js/dist/tesseract.min.js'),join(out,'tesseract.min.js'));
+for(const name of await readdir(join(root,'node_modules/tesseract.js-core')))if(/^tesseract-core.*\.(?:js|wasm)$/.test(name))await copyFile(join(root,'node_modules/tesseract.js-core',name),join(out,'core',name));
+for(const lang of ['chi_sim','eng'])await copyFile(join(root,'node_modules/@tesseract.js-data',lang,'4.0.0_best_int',`${lang}.traineddata.gz`),join(out,'lang',`${lang}.traineddata.gz`));
+console.log('本地中英文OCR资源已准备完成');

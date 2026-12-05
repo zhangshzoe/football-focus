@@ -3,6 +3,23 @@
 import { sql } from "drizzle-orm";
 import { check, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
+export const actualPurchases = sqliteTable("actual_purchases", {
+  userId: text("user_id").notNull(),
+  id: text("id").notNull(),
+  purchasedAt: text("purchased_at").notNull(),
+  payloadJson: text("payload_json").notNull(),
+  createdAt: text("created_at").notNull(),
+  deletedAt: text("deleted_at"),
+}, table => [primaryKey({columns:[table.userId,table.id]}),index("idx_actual_purchases_user_date").on(table.userId,table.purchasedAt,table.id)]);
+
+export const actualPurchaseSettlements = sqliteTable("actual_purchase_settlements", {
+  userId:text("user_id").notNull(),purchaseId:text("purchase_id").notNull(),payloadJson:text("payload_json").notNull(),
+  version:text("version").notNull(),ackVersion:text("ack_version"),checkedAt:text("checked_at").notNull(),
+},table=>[primaryKey({columns:[table.userId,table.purchaseId]})]);
+export const actualPurchaseResultCache = sqliteTable("actual_purchase_result_cache", {
+  userId:text("user_id").notNull(),resultDate:text("result_date").notNull(),payloadJson:text("payload_json").notNull(),checkedAt:text("checked_at").notNull(),
+},table=>[primaryKey({columns:[table.userId,table.resultDate]})]);
+
 export const predictionJobs = sqliteTable("prediction_jobs", {
   id: text("id").primaryKey().notNull(),
   namespace: text("namespace").notNull(),

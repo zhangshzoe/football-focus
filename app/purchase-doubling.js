@@ -22,7 +22,7 @@ export function formatDoublingMoney(value, signed = false) {
   return `${amount < 0n ? "-" : signed && amount > 0n ? "+" : ""}¥${whole}.${(absolute % 100n).toString().padStart(2, "0")}`;
 }
 
-function cashResult(plan) {
+export function cashResult(plan) {
   const stake = cents(plan.stake);
   if (stake === null || stake === 0n) return null;
   const allVoid =
