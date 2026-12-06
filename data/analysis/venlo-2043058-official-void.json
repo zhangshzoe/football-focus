@@ -1,0 +1,33 @@
+{
+  "source": "中国体育彩票·竞彩网",
+  "sourcePage": "https://webapi.sporttery.cn/gateway/uniform/football/getFixedBonusV1.qry?clientCode=3001&matchId=2043058",
+  "headSourcePage": "https://webapi.sporttery.cn/gateway/uniform/football/getMatchHeadV1.qry?source=web&sportteryMatchId=2043058",
+  "observedOn": "2026-12-06",
+  "officialEvidence": {
+    "errorCode": "0",
+    "sportteryMatchId": 2043058,
+    "matchNum": "周五004",
+    "matchDateTime": "2026-11-28 03:00",
+    "homeTeamShortName": "芬洛",
+    "awayTeamShortName": "瓦尔韦克",
+    "isCancel": 0,
+    "matchResultList": [],
+    "sectionsNo999": "无效场次"
+  },
+  "result": {
+    "officialMatchId": "2043058",
+    "matchId": "2043058",
+    "id": "周五004",
+    "date": "2026-11-27",
+    "salesDate": "2026-11-27",
+    "home": "芬洛",
+    "away": "瓦尔韦克",
+    "league": "荷乙",
+    "fullScore": "",
+    "halfScore": "",
+    "status": "void",
+    "voidRule": "odds_one",
+    "statusEvidence": "无效场次",
+    "sourcePage": "https://webapi.sporttery.cn/gateway/uniform/football/getFixedBonusV1.qry?clientCode=3001&matchId=2043058"
+  }
+}

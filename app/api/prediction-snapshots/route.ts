@@ -7,6 +7,12 @@ import {buildArchiveRecoverySnapshots} from "../../archive-recovery.js";
 import {deduplicatePurchasePlans} from "../../purchase-plan-engine.js";
 import recoveredResults from "../../../data/result-supplements/2026-09-23-24.json";
 
+import officialIdentityResults from "../../../data/result-supplements/2026-12-06-official-identity.json";
+import venloOfficialVoid from "../../../data/analysis/venlo-2043058-official-void.json";
+import {applyVerifiedFixtureSupplement} from "../../verified-fixture-supplement.js";
+import {flagPendingArchiveResults,filterPendingArchiveResults,resolvedArchiveResultCorrections} from "../../archive-result-sync.js";
+import {buildResultRecoveryQueue,mergeResultRecoveryQueues} from "../../result-recovery.js";
+
 export const dynamic="force-dynamic";
 
 type RawReport={
@@ -83,11 +89,21 @@ export async function GET(request:Request){
  try{
   const view=new URL(request.url).searchParams.get("view");
   const durableProjection=await readHandoffProjection(Object.values(bundledIndexFiles)[0]||{});
-  const bundledIndex=durableProjection.index as {snapshots?:Array<Record<string,unknown>>;resultCache?:Record<string,unknown>;purchasePlanSnapshots?:Array<Record<string,unknown>>};
+  const bundledIndex=durableProjection.index as {resultSync?:{identityConflicts?:Array<Record<string,unknown>>;identityResolutions?:Array<Record<string,unknown>>;recoveryQueue?:Array<Record<string,unknown>>};snapshots?:Array<Record<string,unknown>>;resultCache?:Record<string,unknown>;purchasePlanSnapshots?:Array<Record<string,unknown>>};
   const bundledSnapshots=Array.isArray(bundledIndex.snapshots)?bundledIndex.snapshots:[];
   const bundledMigratedSnapshots=bundledSnapshots.filter(snapshot=>snapshot.storageOrigin==="migrated-browser");
-  const bundledResultCache=bundledIndex.resultCache&&typeof bundledIndex.resultCache==="object"&&!Array.isArray(bundledIndex.resultCache)?bundledIndex.resultCache:{};
+  const officialProjection=applyVerifiedFixtureSupplement(bundledIndex,officialIdentityResults);
+  const identityConflicts=officialProjection.identityConflicts;
+  const bundledResultCache={...officialProjection.resultCache,...(venloOfficialVoid.result?.officialMatchId?{"official|2043058":venloOfficialVoid.result}:{})};
   const verifiedResultCache=Object.fromEntries(recoveredResults.results.map(result=>[`official|${result.matchId}`,withDerivedTotalGoals(result)]));
+  const recoveryIdentityIds=identityConflicts.map((row:Record<string,unknown>)=>String(row.officialMatchId||row.matchId||"")).filter(Boolean);
+  const resultCache=filterPendingArchiveResults({...verifiedResultCache,...bundledResultCache},[{matches:recoveryIdentityIds.map((officialMatchId:string)=>({officialMatchId,resultIdentityPending:true}))}]);
+  const resolvedCorrections=resolvedArchiveResultCorrections(resultCache,officialProjection.identityResolutions,identityConflicts);
+  const resultResolvedIdentityIds=Object.keys(resolvedCorrections).map(key=>key.slice(9));
+  const resultCorrections={...resolvedCorrections,...Object.fromEntries(Object.keys(verifiedResultCache).filter(key=>key in resultCache).map(key=>[key,resultCache[key]])),...(resultCache["official|2043058"]?{"official|2043058":resultCache["official|2043058"]}:{})};
+  const resultRecoveryQueue=mergeResultRecoveryQueues(bundledIndex.resultSync?.recoveryQueue||[],[],Object.values(resultCache),recoveryIdentityIds);
+  const resultProjection={resultCache,resultCorrections,resultResolvedIdentityIds,resultRecoveryQueue,resultIdentityPendingIds:recoveryIdentityIds};
+  if(view==="model-comparison-results")return NextResponse.json(resultProjection,{headers:{"Cache-Control":"no-store, max-age=0"}});
   const bundledPurchaseSnapshots=Array.isArray(bundledIndex.purchasePlanSnapshots)?bundledIndex.purchasePlanSnapshots:[];
   const diskPurchaseSnapshots=await readPurchaseSnapshotsFromDisk();
   const purchasePlanSnapshots=Array.from(new Map([...bundledPurchaseSnapshots,...diskPurchaseSnapshots].filter(record=>record&&typeof record==="object"&&"snapshotId" in record).map(record=>[String(record.snapshotId),record])).values()).map(withoutDuplicateTickets).sort((a,b)=>String(b.capturedAt||"").localeCompare(String(a.capturedAt||"")));
@@ -98,7 +114,7 @@ export async function GET(request:Request){
     const matches=collectManualMatches({archive:{snapshots:bundledSnapshots,purchasePlanSnapshots}}).filter(match=>match.salesDate===date);
     return NextResponse.json({matches},{headers:{"Cache-Control":"no-store, max-age=0"}});
   }
-  if(view==="recommendations")return NextResponse.json({snapshots:[],purchasePlanSnapshots,resultCache:{...bundledResultCache,...verifiedResultCache},persistenceStatus:durableProjection.status,persistenceError:durableProjection.error||null,storage:diskPurchaseSnapshots.length?"disk+bundle-index":"bundle-index"},{headers:{"Cache-Control":"no-store, max-age=0"}});
+  if(view==="recommendations")return NextResponse.json({snapshots:[],purchasePlanSnapshots,...resultProjection,persistenceStatus:durableProjection.status,persistenceError:durableProjection.error||null,storage:diskPurchaseSnapshots.length?"disk+bundle-index":"bundle-index"},{headers:{"Cache-Control":"no-store, max-age=0"}});
   let disk:Array<ReturnType<typeof toSnapshot>>=[];
   try{
    const allNames=await readdir(directory),supplementNames=allNames.filter(name=>name.includes(".supplement."));
@@ -110,6 +126,7 @@ export async function GET(request:Request){
   }catch{/* Worker 运行时使用已打包快照；Node 运行时额外读取最新磁盘文件。 */}
   const diskSnapshots=Array.from(new Map(disk.filter(Boolean).map(snapshot=>[snapshot!.snapshotId,snapshot])).values()).sort((a,b)=>String(b!.capturedAt||b!.sourceFetchedAt).localeCompare(String(a!.capturedAt||a!.sourceFetchedAt)));
   const sourceSnapshots=diskSnapshots.length?diskSnapshots:bundledSnapshots;
+  if(view==="sources")return Response.json({snapshots:flagPendingArchiveResults(sourceSnapshots,identityConflicts,resultResolvedIdentityIds),...resultProjection,purchasePlanSnapshots,persistenceStatus:durableProjection.status,persistenceError:durableProjection.error||null},{headers:{"Cache-Control":"no-store, max-age=0"}});
   const decisionRows=selectOfficialDecisionRows(sourceSnapshots);
   const snapshots=Array.from(new Set(decisionRows.map(row=>row.salesDate))).map(date=>{
    const rows=decisionRows.filter(row=>row.salesDate===date).sort((a,b)=>String(a.match.id).localeCompare(String(b.match.id),"zh-CN",{numeric:true}));
@@ -120,7 +137,7 @@ export async function GET(request:Request){
   const baseSnapshots=diskSnapshots.length?Array.from(new Map([...(snapshots as unknown as Array<Record<string,unknown>>),...bundledMigratedSnapshots].map(snapshot=>[snapshotKey(snapshot),snapshot])).values()):bundledSnapshots;
   const recoverySnapshots=buildArchiveRecoverySnapshots(baseSnapshots,purchasePlanSnapshots);
   const responseSnapshots=[...recoverySnapshots,...baseSnapshots].sort((a,b)=>String(b.capturedAt||b.sourceFetchedAt).localeCompare(String(a.capturedAt||a.sourceFetchedAt)));
-  return NextResponse.json({snapshots:responseSnapshots,resultCache:{...bundledResultCache,...verifiedResultCache},resultCorrections:verifiedResultCache,purchasePlanSnapshots,persistenceStatus:durableProjection.status,persistenceError:durableProjection.error||null,storage:diskSnapshots.length||diskPurchaseSnapshots.length?"disk+bundle-migration":"bundle-index"},{headers:{"Cache-Control":"no-store, max-age=0"}});
+  return NextResponse.json({snapshots:flagPendingArchiveResults(responseSnapshots,identityConflicts,resultResolvedIdentityIds),...resultProjection,purchasePlanSnapshots,persistenceStatus:durableProjection.status,persistenceError:durableProjection.error||null,storage:diskSnapshots.length||diskPurchaseSnapshots.length?"disk+bundle-migration":"bundle-index"},{headers:{"Cache-Control":"no-store, max-age=0"}});
  }catch(error){
   return NextResponse.json({snapshots:[],error:error instanceof Error?error.message:"快照读取失败"},{status:500,headers:{"Cache-Control":"no-store, max-age=0"}});
  }

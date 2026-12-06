@@ -7,11 +7,15 @@ import {ModelCalibrationProfile,PREDICTION_RESULT_CACHE_STORAGE_KEY,PREDICTION_R
 import {buildPostMatchReview,ImprovementArea,predictionScores,ReviewPrimary} from "../post-match-review";
 import {buildModelEvaluation} from "../model-evaluation.js";
 import {compareArchiveMatchRows,uniqueArchiveMatchRows} from "../archive-match-rows.js";
+import {halfFullActual} from "../half-full-actual.js";
+import {splitWaitingResults} from "../result-waiting.js";
+import {buildResultRecoveryQueue,mergeResultRecoveryQueues} from "../result-recovery.js";
+import {flagPendingArchiveResults,filterPendingArchiveResults,sameArchiveResult} from "../archive-result-sync.js";
 import ModelExperimentCenter from "./ModelExperimentCenter";
 
-type Result={id:string;matchId?:string;date:string;home:string;away:string;fullScore:string;halfScore?:string;handicap:string;hhadResult?:string;scoreResult?:string;totalGoalsResult?:string};
+type Result={status?:string;sourcePage?:string;halfFullResult?:string;halfFullResultBasis?:string;identityVerifiedAt?:string;id:string;matchId?:string;date:string;home:string;away:string;fullScore:string;halfScore?:string;handicap:string;hhadResult?:string;scoreResult?:string;totalGoalsResult?:string};
 type ResultCache=Record<string,Result>;
-type ArchiveMatch=SavedPredictionSet["matches"][number] & {archiveEvidence?:"formal"|"browser_cache"|"purchase_plan_partial"|"purchase_forecast";archiveCapturedAt?:string;purchasePicks?:Array<{market:string;pick:string;probability:number}>};
+type ArchiveMatch=SavedPredictionSet["matches"][number] & {resultIdentityPending?:boolean;archiveEvidence?:"formal"|"browser_cache"|"purchase_plan_partial"|"purchase_forecast";archiveCapturedAt?:string;purchasePicks?:Array<{market:string;pick:string;probability:number}>};
 type Snapshot=Omit<SavedPredictionSet,"matches"> & {matches:ArchiveMatch[];scheduleLabel:string;capturedAt?:string;storageOrigin?:"server"|"local"|"migrated-browser"|"recovered"};
 type SavedMatch=Snapshot["matches"][number];
 type AiReview={key:string;primary:string;summary:string;causeTags:string[];improvements:string[];evidenceLevel:string;predictability:string;provider:string;generatedAt:string};
@@ -73,14 +77,10 @@ function ReviewEvidencePopover({popoverId,evidenceLevel,predictability,improveme
  useEffect(()=>{if(!open)return;updatePosition();const closeOnOutside=(event:MouseEvent)=>{const target=event.target as Node;if(!triggerRef.current?.contains(target)&&!panelRef.current?.contains(target))setOpen(false)},closeOnEscape=(event:KeyboardEvent)=>{if(event.key==="Escape")setOpen(false)};window.addEventListener("resize",updatePosition);window.addEventListener("scroll",updatePosition,true);document.addEventListener("mousedown",closeOnOutside);document.addEventListener("keydown",closeOnEscape);return()=>{window.removeEventListener("resize",updatePosition);window.removeEventListener("scroll",updatePosition,true);document.removeEventListener("mousedown",closeOnOutside);document.removeEventListener("keydown",closeOnEscape)}},[open,updatePosition]);
  return <><button ref={triggerRef} type="button" className="archive-evidence-trigger" aria-expanded={open} aria-controls={popoverId} onMouseEnter={()=>setOpen(true)} onClick={()=>setOpen(true)}>查看证据与模型改进</button>{open&&typeof document!=="undefined"&&createPortal(<aside ref={panelRef} id={popoverId} className="archive-evidence-popover" role="dialog" aria-label="证据与模型改进" style={position}><header><b>证据与模型改进</b><button type="button" aria-label="关闭悬浮窗" onClick={()=>setOpen(false)}>×</button></header><div><b>证据等级</b><span>{evidenceLevel}</span><b>赛前可预测性</b><span>{predictability}</span><b>建议补充</b><ul>{improvements.map(item=><li key={item}>{item}</li>)}</ul></div></aside>,document.body)}</>;
 }
-const halfFullActual=(result?:Result)=>{
- if(!result)return null;
- const [homeGoals,awayGoals]=String(result.fullScore||"").split(":").map(Number),[halfHome,halfAway]=String(result.halfScore||"").split(":").map(Number);
- if(![homeGoals,awayGoals,halfHome,halfAway].every(Number.isFinite))return null;
- return {label:`${outcome(halfHome,halfAway)}${outcome(homeGoals,awayGoals)}`,halfScore:`${halfHome}:${halfAway}`,fullScore:`${homeGoals}:${awayGoals}`};
-};
-
+const isVoidResult=(result?:Result)=>result?.status==="void";
+const VOID_RESULT_LABEL="体彩无效场次 · 不计入命中率";
 const validFullScore=(result?:Result)=>{
+ if(isVoidResult(result)||!/^\d+:\d+$/.test(String(result?.fullScore||"")))return null;
  const goals=String(result?.fullScore||"").split(":").map(Number);
  return goals.length===2&&goals.every(Number.isFinite)?goals as [number,number]:null;
 };
@@ -131,20 +131,20 @@ function FocusedPredictionView({rows,view,loading,snapshotDate}:{rows:Array<{mat
  return <div className="focused-archive-view" role="tabpanel" aria-label={label}><p className="archive-source-note">仅核验当前快照保存时的原始预测，不会用赛果反向改写预测。未保存对应预测字段的旧快照显示为“无预测”。</p><div className="archive-table-wrap"><table className="archive-table focused-archive-table"><thead><tr><th>场次</th><th>比赛日</th><th>联赛</th><th>对阵</th><th>赛前预测</th>{view==="hhad"&&<th>竞彩让球</th>}<th>实际赛果</th><th>验证结果</th></tr></thead><tbody>{rows.map(({match,result})=>{
   const full=validFullScore(result),actualScore=full?`${full[0]}:${full[1]}`:"",points=view==="score"?predictionScores(match):view==="had"?ranked(match.hadProbabilities):view==="hhad"?ranked(match.hhadProbabilities):ranked(match.totalGoalProbabilities);
   const actual=!full?"":view==="score"?actualScore:view==="had"?outcome(full[0],full[1]):view==="hhad"?hhadOutcome(full[0],full[1],match.handicap||result?.handicap||""):full[0]+full[1]>=7?"7+":String(full[0]+full[1]);
-  const normalized=(value:string)=>view==="total"?value.replace("球",""):value,actualIndex=actual?points.findIndex(point=>normalized(point.score)===actual):-1,secondaryHit=(view==="total"||view==="score")&&actualIndex===1,backupHit=view==="score"&&actualIndex===2,status=!result?"赛果待公布":!points.length?"无预测":actualIndex===0?"主选命中":secondaryHit?"次选命中":backupHit?"备选命中":"未命中",tone=actualIndex===0?"primary":secondaryHit?"secondary":backupHit?"backup":result&&points.length?"miss":"pending",pickCount=view==="score"?3:view==="total"?2:1,rankLabels=view==="score"?["主选","次选","备选"]:view==="total"?["主选","次选"]:["主选"];
+  const normalized=(value:string)=>view==="total"?value.replace("球",""):value,actualIndex=actual?points.findIndex(point=>normalized(point.score)===actual):-1,secondaryHit=(view==="total"||view==="score")&&actualIndex===1,backupHit=view==="score"&&actualIndex===2,status=isVoidResult(result)?VOID_RESULT_LABEL:!result?"赛果待公布":!points.length?"无预测":actualIndex===0?"主选命中":secondaryHit?"次选命中":backupHit?"备选命中":"未命中",tone=isVoidResult(result)?"pending":actualIndex===0?"primary":secondaryHit?"secondary":backupHit?"backup":result&&points.length?"miss":"pending",pickCount=view==="score"?3:view==="total"?2:1,rankLabels=view==="score"?["主选","次选","备选"]:view==="total"?["主选","次选"]:["主选"];
   return <tr key={`${match.id}-${match.time}`}><td><b>{match.id}</b></td><td>{result?.date||matchDate(match,snapshotDate)||"—"}</td><td><span className="focused-league">{match.league}</span></td><td><div className="half-full-versus"><strong>{match.home}</strong><span>VS</span><strong>{match.away}</strong></div></td><td><div className="focused-picks">{points.slice(0,pickCount).map((point,index)=><span className={`pick-rank-${index+1}${actualIndex===index?" matched":""}`} key={`${point.score}-${index}`}><small>{rankLabels[index]}</small><b>{point.score}</b><em>{point.probability.toFixed(1)}%</em></span>)}{!points.length&&"—"}</div></td>{view==="hhad"&&<td><b>{match.handicap||result?.handicap||"—"}</b></td>}<td><strong className="focused-actual">{actual||"—"}</strong></td><td><span className={`half-full-status ${tone}`}>{loading&&!result?"读取中":status}</span></td></tr>;
  })}</tbody></table></div></div>;
 }
 
 function HalfFullPredictionView({rows,loading,snapshotDate}:{rows:Array<{match:SavedMatch;result?:Result}>;loading:boolean;snapshotDate:string}){
- const evaluated=rows.map(row=>({row,actual:halfFullActual(row.result),predictions:ranked(row.match.halfFullProbabilities).slice(0,2)}));
+ const evaluated=rows.map(row=>({row,actual:isVoidResult(row.result)?null:halfFullActual(row.result),predictions:ranked(row.match.halfFullProbabilities).slice(0,2)}));
  const comparable=evaluated.filter(item=>item.actual&&item.predictions.length),topHits=comparable.filter(item=>item.predictions[0]?.score===item.actual?.label).length,topTwoHits=comparable.filter(item=>item.predictions.slice(0,2).some(point=>point.score===item.actual?.label)).length;
  const metric=(value:number)=>comparable.length?`${value}/${comparable.length} · ${(value/comparable.length*100).toFixed(1)}%`:"暂无可核验样本";
  return <div className="half-full-archive-view" role="tabpanel" aria-label="半全场预测">
   <div className="half-full-metrics"><div><small>可核验样本</small><b>{comparable.length} 场</b></div><div className="primary"><small>主选命中</small><b>{metric(topHits)}</b></div><div><small>主选 + 次选命中</small><b>{metric(topTwoHits)}</b></div><div><small>缺少半全场预测</small><b>{rows.filter(row=>!row.match.halfFullProbabilities?.length).length} 场</b></div></div>
   <p className="archive-source-note">半全场只使用快照保存时的原始概率排序；“胜平”表示半场主胜、全场平局。已公布半场与全场比分后自动核验，旧快照没有该字段时不会补造预测。</p>
   <div className="archive-table-wrap"><table className="archive-table half-full-archive-table"><thead><tr><th>场次</th><th>比赛日</th><th>对阵</th><th>主选</th><th>次选</th><th>半场比分</th><th>全场比分</th><th>实际半全场</th><th>验证结果</th></tr></thead><tbody>{evaluated.map(({row,actual,predictions})=>{
-   const actualIndex=actual?predictions.findIndex(point=>point.score===actual.label):-1,status=!row.result?"赛果待公布":!actual?"半场赛果待接入":!predictions.length?"旧快照无预测":actualIndex===0?"主选命中":actualIndex===1?"次选命中":"未覆盖",tone=actualIndex===0?"primary":actualIndex===1?"secondary":actual?"miss":"pending";
+   const actualIndex=actual?predictions.findIndex(point=>point.score===actual.label):-1,status=isVoidResult(row.result)?VOID_RESULT_LABEL:!row.result?"赛果待公布":!actual?"半场赛果待接入":!predictions.length?"旧快照无预测":actualIndex===0?"主选命中":actualIndex===1?"次选命中":"未覆盖",tone=actualIndex===0?"primary":actualIndex===1?"secondary":actual?"miss":"pending";
    return <tr key={`${row.match.id}-${row.match.time}`}><td><b>{row.match.id}</b></td><td>{row.result?.date||matchDate(row.match,snapshotDate)||"—"}</td><td><div className="half-full-versus"><strong>{row.match.home}</strong><span>VS</span><strong>{row.match.away}</strong></div></td>{[0,1].map(index=><td key={index}>{predictions[index]?<span className={`half-full-pick pick-rank-${index+1}${actualIndex===index?" matched":""}`}><small>{index===0?"主选":"次选"}</small><b>{predictions[index].score}</b><em>{predictions[index].probability.toFixed(1)}%</em></span>:<span className="muted">—</span>}</td>)}<td>{actual?.halfScore||"—"}</td><td>{actual?.fullScore||"—"}</td><td>{actual?<b className="half-full-actual">{actual.label}</b>:"—"}</td><td><span className={`half-full-status ${tone}`}>{loading&&!row.result?"读取中":status}</span></td></tr>;
   })}</tbody></table></div>
  </div>;
@@ -162,7 +162,7 @@ const readResultCache=async():Promise<ResultCache>=>{
  const cached=await readBrowserData<ResultCache>(PREDICTION_RESULT_CACHE_STORAGE_KEY,{});return cached&&typeof cached==="object"&&!Array.isArray(cached)?cached:{};
 };
 // 新版优先使用官方比赛 ID；旧快照才回退到“比赛日 + 竞彩编号”，避免跨日同编号串场。
-const sameMatch=(result:Result,match:SavedMatch,date:string)=>match.officialMatchId&&result.matchId?String(result.matchId)===String(match.officialMatchId):result.id===match.id&&result.date===date;
+const sameMatch=(result:Result,match:SavedMatch,date:string)=>sameArchiveResult(result,match,date);
 const IMPROVEMENT_ACTIONS:Record<ImprovementArea,string>={"赛前情报覆盖":"补充首发、伤停、轮换与封盘前变化","比分分布校准":"用历史方差修正独立泊松的窄尾问题","让球分布校准":"统一比分分布与体彩固定让球归并","总进球校准":"用历史进球均值弱校准大小球锚点","半全场状态转移":"按实际半场进球占比调整上下半场强度","历史快照完整性":"后续快照强制保存五类完整原始概率","赛中事件数据":"预留红牌、点球、射正与xG时间线证据"};
 
 export default function PredictionArchive(){
@@ -179,23 +179,29 @@ export default function PredictionArchive(){
  const [aiReviewLoading,setAiReviewLoading]=useState(false);
  const [aiReviewError,setAiReviewError]=useState("");
  const [resultSyncError,setResultSyncError]=useState("");
+ const [persistedRecoveryQueue,setPersistedRecoveryQueue]=useState<ReturnType<typeof buildResultRecoveryQueue>>([]);
+ const [recoveryIdentityIds,setRecoveryIdentityIds]=useState<string[]>([]);
  const [calibrationProfile,setCalibrationProfile]=useState<ModelCalibrationProfile|null>(null);
  const snapshotDates=useMemo(()=>Array.from(new Set(snapshots.map(snapshot=>snapshot.date))).sort((left,right)=>right.localeCompare(left)),[snapshots]);
  const effectiveSelectedDate=snapshotDates.includes(selectedDate)?selectedDate:snapshotDates[0]||"";
  const dateSnapshots=useMemo(()=>snapshots.filter(snapshot=>snapshot.date===effectiveSelectedDate),[snapshots,effectiveSelectedDate]);
  const selected=dateSnapshots.find(snapshot=>snapshotKey(snapshot)===selectedKey)||dateSnapshots.find(snapshot=>snapshot.storageOrigin==="recovered")||dateSnapshots[0];
  const resultFor=useCallback((match:SavedMatch)=>selected?resultCache[cacheKey(match,selected.date)]:undefined,[resultCache,selected]);
- const pendingEntries=useMemo(()=>snapshots.flatMap(snapshot=>snapshot.matches.filter(match=>candidateDates(match,snapshot.date).some(day=>day<=shanghaiToday())&&!resultCache[cacheKey(match,snapshot.date)]).map(match=>({snapshot,match}))),[snapshots,resultCache]);
+ const unresolvedResults=useMemo(()=>mergeResultRecoveryQueues(persistedRecoveryQueue,buildResultRecoveryQueue(snapshots.flatMap(snapshot=>snapshot.matches.filter(match=>!resultCache[cacheKey(match,snapshot.date)]).map(match=>({snapshot,match}))),Object.values(resultCache),shanghaiToday(),resultSyncError.split("；")),Object.values(resultCache),recoveryIdentityIds),[snapshots,resultCache,resultSyncError,persistedRecoveryQueue,recoveryIdentityIds]);
+ const {missing:recoveryQueue,waiting:waitingResults}=useMemo(()=>splitWaitingResults(unresolvedResults,snapshots),[unresolvedResults,snapshots]);
+ const pendingEntries=useMemo(()=>snapshots.flatMap(snapshot=>snapshot.matches.filter(match=>!match.resultIdentityPending&&candidateDates(match,snapshot.date).some(day=>day<=shanghaiToday())&&!resultCache[cacheKey(match,snapshot.date)]).map(match=>({snapshot,match}))),[snapshots,resultCache]);
 
  useEffect(()=>{
   let active=true;
   const remoteArchive=fetch("/api/prediction-snapshots",{cache:"no-store"}).then(async response=>{
    const data=await response.json();
-   return response.ok?{snapshots:Array.isArray(data.snapshots)?data.snapshots as Snapshot[]:[],resultCache:data.resultCache&&typeof data.resultCache==="object"&&!Array.isArray(data.resultCache)?data.resultCache as ResultCache:{},resultCorrections:data.resultCorrections&&typeof data.resultCorrections==="object"&&!Array.isArray(data.resultCorrections)?data.resultCorrections as ResultCache:{}}:{snapshots:[] as Snapshot[],resultCache:{} as ResultCache,resultCorrections:{} as ResultCache};
-  }).catch(()=>({snapshots:[] as Snapshot[],resultCache:{} as ResultCache,resultCorrections:{} as ResultCache}));
+   return response.ok?{snapshots:Array.isArray(data.snapshots)?data.snapshots as Snapshot[]:[],resultCache:data.resultCache&&typeof data.resultCache==="object"&&!Array.isArray(data.resultCache)?data.resultCache as ResultCache:{},resultCorrections:data.resultCorrections&&typeof data.resultCorrections==="object"&&!Array.isArray(data.resultCorrections)?data.resultCorrections as ResultCache:{},resultRecoveryQueue:data.resultRecoveryQueue||[],resultIdentityPendingIds:data.resultIdentityPendingIds||[],resultResolvedIdentityIds:data.resultResolvedIdentityIds||[]}:{snapshots:[] as Snapshot[],resultCache:{} as ResultCache,resultCorrections:{} as ResultCache,resultRecoveryQueue:[] as ReturnType<typeof buildResultRecoveryQueue>,resultIdentityPendingIds:[] as string[],resultResolvedIdentityIds:[] as string[]};
+  }).catch(()=>({snapshots:[] as Snapshot[],resultCache:{} as ResultCache,resultCorrections:{} as ResultCache,resultRecoveryQueue:[] as ReturnType<typeof buildResultRecoveryQueue>,resultIdentityPendingIds:[] as string[],resultResolvedIdentityIds:[] as string[]}));
   void Promise.all([readSnapshots(),readResultCache(),readBrowserData<AiReviewCache>(PREDICTION_REVIEW_CACHE_STORAGE_KEY,{}),remoteArchive]).then(([localSnapshots,localResults,localReviews,remote])=>{
    if(!active)return;
-   setSnapshots(mergeSnapshots(localSnapshots,remote.snapshots));setResultCache({...remote.resultCache,...localResults,...remote.resultCorrections});setAiReviewCache(localReviews&&typeof localReviews==="object"&&!Array.isArray(localReviews)?localReviews:{});
+   setPersistedRecoveryQueue(remote.resultRecoveryQueue);setRecoveryIdentityIds(remote.resultIdentityPendingIds);
+   const mergedSnapshots=flagPendingArchiveResults(mergeSnapshots(localSnapshots,remote.snapshots),remote.resultIdentityPendingIds.map((officialMatchId:string)=>({officialMatchId})),remote.resultResolvedIdentityIds);
+   setSnapshots(mergedSnapshots);setResultCache(filterPendingArchiveResults({...remote.resultCache,...localResults,...remote.resultCorrections},mergedSnapshots));setAiReviewCache(localReviews&&typeof localReviews==="object"&&!Array.isArray(localReviews)?localReviews:{});
   });
   return()=>{active=false};
  },[]);
@@ -231,9 +237,9 @@ export default function PredictionArchive(){
   if(!selected)return null;
   let total=0,score=0,backup=0,upset=0,had=0,hhad=0,goalPrimary=0,goalCovered=0,halfFull=0,halfFullCovered=0,goalTotal=0,halfFullTotal=0;
   uniqueArchiveMatchRows(selected.matches.filter(match=>selected.storageOrigin!=="recovered"||match.archiveEvidence==="formal").map(match=>({snapshot:selected,match}))).forEach(({match})=>{
-   const result=resultFor(match); if(!result)return;
+   const result=resultFor(match),full=validFullScore(result); if(!result||!full)return;
    total++;
-   const [homeGoals,awayGoals]=result.fullScore.split(":").map(Number),actual=outcome(homeGoals,awayGoals);
+   const [homeGoals,awayGoals]=full,actual=outcome(homeGoals,awayGoals);
    const scores=predictionScores(match),actualScore=`${homeGoals}:${awayGoals}`;
    if(scores[0]?.score===actualScore)score++;else if(scores[1]?.score===actualScore)backup++;else if(scores[2]?.score===actualScore)upset++;
    if(first(match.hadProbabilities)?.score===actual)had++;
@@ -241,9 +247,8 @@ export default function PredictionArchive(){
    const goalsLabel=homeGoals+awayGoals>=7?"7+":String(homeGoals+awayGoals);
    const goalForecasts=ranked(match.totalGoalProbabilities).slice(0,2);
    if(goalForecasts.length){goalTotal++;if(goalForecasts[0]?.score.replace("球","")===goalsLabel)goalPrimary++;if(goalForecasts.some(point=>point.score.replace("球","")===goalsLabel))goalCovered++;}
-   const [halfHome,halfAway]=String(result.halfScore||"").split(":").map(Number);
-   const halfFullForecasts=ranked(match.halfFullProbabilities).slice(0,2),actualHalfFull=`${outcome(halfHome,halfAway)}${actual}`;
-   if(Number.isFinite(halfHome)&&Number.isFinite(halfAway)&&halfFullForecasts.length){halfFullTotal++;if(halfFullForecasts[0]?.score===actualHalfFull)halfFull++;if(halfFullForecasts.some(point=>point.score===actualHalfFull))halfFullCovered++;}
+   const actualHalf=halfFullActual(result),halfFullForecasts=ranked(match.halfFullProbabilities).slice(0,2),actualHalfFull=actualHalf?.label;
+   if(actualHalf&&halfFullForecasts.length){halfFullTotal++;if(halfFullForecasts[0]?.score===actualHalfFull)halfFull++;if(halfFullForecasts.some(point=>point.score===actualHalfFull))halfFullCovered++;}
   });
  return {total,score,backup,upset,had,hhad,goalPrimary,goalCovered,halfFull,halfFullCovered,goalTotal,halfFullTotal};
  },[selected,resultFor]);
@@ -256,7 +261,7 @@ export default function PredictionArchive(){
   return {total:sourceSnapshots.length,scheduled,migrated,local,eligible:eligible.length,settled,completeForecasts};
  },[snapshots,resultCache]);
 
- const allReviewedRows=useMemo<ReviewedArchiveRow[]>(()=>uniqueArchiveMatchRows(snapshots.filter(snapshot=>snapshot.storageOrigin!=="recovered").flatMap(snapshot=>snapshot.matches.flatMap(match=>{const result=resultCache[cacheKey(match,snapshot.date)];return result?[{snapshot,match,result,review:buildPostMatchReview(match,result)}]:[]}))),[snapshots,resultCache]);
+ const allReviewedRows=useMemo<ReviewedArchiveRow[]>(()=>uniqueArchiveMatchRows(snapshots.filter(snapshot=>snapshot.storageOrigin!=="recovered").flatMap(snapshot=>snapshot.matches.flatMap(match=>{const result=resultCache[cacheKey(match,snapshot.date)];return result&&validFullScore(result)?[{snapshot,match,result,review:buildPostMatchReview(match,result)}]:[]}))),[snapshots,resultCache]);
  const modelEvaluation=useMemo(()=>buildModelEvaluation(allReviewedRows.map(({snapshot,match,result})=>({
   key:`${match.salesDate||snapshot.date}|${match.officialMatchId||`${result.date}|${result.id}|${normalizeName(match.home)}|${normalizeName(match.away)}`}`,
   salesDate:match.salesDate||snapshot.date,kickoffAt:match.kickoffAt||"",capturedAt:snapshot.capturedAt||snapshot.sourceFetchedAt,
@@ -277,7 +282,7 @@ export default function PredictionArchive(){
   }).sort((left,right)=>right.rate-left.rate||right.count-left.count);
  },[allReviewedRows]);
 
- const reviewedRows=useMemo(()=>!selected?[]:uniqueArchiveMatchRows(selected.matches.map(match=>{const result=resultFor(match);return{snapshot:selected,match,result,review:result&&match.archiveEvidence!=="purchase_plan_partial"?buildPostMatchReview(match,result):undefined}})),[selected,resultFor]);
+ const reviewedRows=useMemo(()=>!selected?[]:uniqueArchiveMatchRows(selected.matches.map(match=>{const result=resultFor(match);return{snapshot:selected,match,result,review:result&&validFullScore(result)&&match.archiveEvidence!=="purchase_plan_partial"?buildPostMatchReview(match,result):undefined}})),[selected,resultFor]);
  const reviewMetrics=useMemo(()=>{
   const completed=reviewedRows.filter(row=>row.review),count=(label:ReviewPrimary)=>completed.filter(row=>row.review?.primary===label).length;
   return{total:completed.length,normal:count("正常兑现"),deviation:count("合理偏差"),upset:count("爆冷"),insufficient:count("数据不足"),averageProbability:completed.length?completed.reduce((sum,row)=>sum+(row.review?.actualOutcomeProbability||0),0)/completed.length:0,brier:completed.length?completed.reduce((sum,row)=>sum+(row.review?.brierScore||0),0)/completed.length:0};
@@ -308,6 +313,8 @@ export default function PredictionArchive(){
  <div className="archive-data-audit" aria-label="快照数据检查"><div><small>已读取快照</small><b>{snapshotAudit.total} 个</b></div><div className={snapshotAudit.scheduled?"verified":"audit-warning"}><small>定时文件快照</small><b>{snapshotAudit.scheduled} 个</b></div><div className={snapshotAudit.local?"audit-warning":"verified"}><small>已迁移 / 仅本机</small><b>{snapshotAudit.migrated} / {snapshotAudit.local} 个</b></div><div className={snapshotAudit.settled===snapshotAudit.eligible&&snapshotAudit.eligible?"verified":"audit-warning"}><small>历史赛果覆盖</small><b>{snapshotAudit.settled}/{snapshotAudit.eligible}</b></div><div className={snapshotAudit.completeForecasts===snapshotAudit.eligible&&snapshotAudit.eligible?"verified":"audit-warning"}><small>完整预测字段</small><b>{snapshotAudit.completeForecasts}/{snapshotAudit.eligible}</b></div></div>
  {improvementSummary.length>0&&<section className="model-improvement-panel"><header><div><small>全部已结算快照</small><h3>模型改进方向汇总</h3></div>{calibrationProfile&&<div className="calibration-badges"><span>固定决策样本 {calibrationProfile.forecastSampleSize}/{calibrationProfile.uniqueMatchCount}</span><span>覆盖率 {((calibrationProfile.coverage||0)*100).toFixed(1)}%</span><span>训练/校准/测试 {calibrationProfile.trainingSampleSize||0}/{calibrationProfile.calibrationSampleSize||0}/{calibrationProfile.testSampleSize||0}</span><span>滚动验证 {calibrationProfile.rollingValidation?.folds||0} 折/{calibrationProfile.rollingValidation?.sampleSize||0} 场</span><span>概率温度 {calibrationProfile.probabilityTemperature.toFixed(2)}</span><span>{calibrationProfile.status==="validated"?`正式版本 ${calibrationProfile.profileId}`:"样本不足·未发布"}</span></div>}</header>{calibrationProfile&&<div className="calibration-validation-grid"><article><small>校准拟合成绩</small><b>Brier {calibrationProfile.fitting?.raw.brier.toFixed(3)??"—"} → {calibrationProfile.fitting?.calibrated.brier.toFixed(3)??"—"}</b><span>Log Loss {calibrationProfile.fitting?.raw.logLoss.toFixed(3)??"—"} → {calibrationProfile.fitting?.calibrated.logLoss.toFixed(3)??"—"}</span><em>仅说明参数对校准区间的拟合，不作为未来改进证据。</em></article><article><small>未参与调参的未来测试成绩</small><b>模型 Brier {calibrationProfile.futureTest?.calibrated.brier.toFixed(3)??"—"}</b><span>市场基线 {calibrationProfile.futureTest?.marketBaseline.brier.toFixed(3)??"—"} · 样本 {calibrationProfile.futureTest?.calibrated.sampleSize||0}</span><em>测试赛果不参与温度和模型参数选择。</em></article><article><small>滚动时间验证</small><b>模型 Brier {calibrationProfile.rollingValidation?.calibrated.brier.toFixed(3)??"—"}</b><span>市场基线 {calibrationProfile.rollingValidation?.marketBaseline.brier.toFixed(3)??"—"}</span><em>每折只用此前校准窗选参数，再评估随后比赛。</em></article><article><small>模拟收益</small><b>暂不计算</b><span>缺少逐方案完整成本或决策时固定赔率</span><em>不会用赛后价格或挑选赢家补算收益。</em></article></div>}{calibrationProfile?.futureTest&&<details className="calibration-buckets"><summary>查看未来测试概率分桶校准</summary><table><thead><tr><th>概率区间</th><th>样本点</th><th>模型均值</th><th>实际频率</th></tr></thead><tbody>{calibrationProfile.futureTest.calibrated.buckets.map(bucket=><tr key={bucket.range}><td>{bucket.range}</td><td>{bucket.count}</td><td>{(bucket.meanProbability*100).toFixed(1)}%</td><td>{(bucket.observedRate*100).toFixed(1)}%</td></tr>)}</tbody></table></details>}<div className="model-improvement-grid">{improvementSummary.map(item=><article key={item.area}><div><b>{item.area}</b><strong>{item.count}/{item.denominator} · {item.rate.toFixed(1)}%</strong></div><p>{item.action}</p></article>)}</div><p className="model-improvement-note">同一比赛按正式决策时点取最近且不晚于该时点的快照；随后按比赛时间执行60%训练、20%校准、20%未来测试，并开展多折滚动时间验证。正式预测只读取服务端已发布版本，浏览器统计不会直接改变模型参数。</p></section>}
  {modelEvaluation.sampleSize>0&&<ModelExperimentCenter report={modelEvaluation}/>}
+ {waitingResults.length>0&&<details className="data-fallback"><summary>等待比赛结果 · {waitingResults.length} 场</summary><p>按北京时间显示计划开球时间。开赛前及计划开球后 105 分钟内暂不列为缺失赛果，实际结算以核验结果为准。</p><ul>{waitingResults.map(row=><li key={row.key}>{new Date(row.start).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"})} · {row.home} vs {row.away} · {row.label}</li>)}</ul></details>}
+ {recoveryQueue.length>0&&<details className="data-fallback"><summary>缺失赛果补采队列：{recoveryQueue.length} 场（身份冲突 {recoveryQueue.filter(row=>!row.retryable).length} 场）</summary><p>覆盖预测快照与固定票联合档案，按官方ID去重；已可靠结算的比赛自动移出。按销售日期和实际开赛日期补采，来源未返回不等于延期或未完赛。</p><ul>{recoveryQueue.map(row=><li key={row.key}>{row.salesDate} · {row.officialMatchId||"无官方ID"} · {row.home} vs {row.away}：{row.label}{row.evidence&&<>（<a href={row.evidence.sourcePage} target="_blank" rel="noreferrer">{row.evidence.text}</a>）</>}</li>)}</ul></details>}
  {resultSyncError&&<div className="data-fallback">赛果补抓未完成：{resultSyncError}。未取得赛果的场次会在下次打开页面时继续查询。</div>}
   {!selected?<div className="results-empty">尚无符合正式决策时点规则的赛前快照。</div>:<>
    <LeagueAccuracyPanel rows={leagueEvaluationRows}/>
@@ -318,6 +325,7 @@ export default function PredictionArchive(){
    {aiReviewError&&<div className="data-fallback">AI深度复盘未完成：{aiReviewError}。规则复盘仍可正常使用。</div>}
    <p className="archive-source-note">已同步的赛果不再请求网络；仅“未公布”场次按实际比赛日向足彩网重新查询。复盘主标签按赛前原始概率计算；Brier 越低越好。当前未接入赛中事件时间线，红牌、点球等只能标记“待核验”，不会由系统臆测。</p>
    <details className="archive-match-review" open><summary><div><small>当前快照</small><b>场次复盘摘要</b></div><span>{visibleRows.length} 场 <b className="collapse-copy"/></span></summary><div className="archive-table-wrap"><table className="archive-table archive-review-table"><thead><tr><th>场次<br/>比赛时间</th><th>对阵</th><th>比分</th><th>胜平负</th><th>让球胜平负</th><th>总进球</th><th>半全场</th><th>复盘摘要</th></tr></thead><tbody>{visibleRows.map(({match,result,review})=>{
+    if(isVoidResult(result))return <tr key={`${match.id}-${match.time}`}><td>{match.id}<br/>{result?.date}</td><td>{match.home} VS {match.away}</td><td colSpan={6}><b>{VOID_RESULT_LABEL}</b><p>该场按赔率 1.00 结算，保留赛前预测，不生成比分与模型复盘。{result?.sourcePage&&<a href={result.sourcePage} target="_blank" rel="noreferrer">查看体彩官方证据</a>}</p></td></tr>;
     const scores=predictionScores(match),aiReview=aiReviewCache[reviewCacheKey(selected,match)],summary=aiReview?.summary||review?.summary,improvements=aiReview?.improvements?.length?aiReview.improvements:review?.improvements||[],fullGoals=validFullScore(result),actualHad=fullGoals?outcome(fullGoals[0],fullGoals[1]):undefined,actualHhad=fullGoals?(normalizeHhadOutcome(result?.hhadResult||"")||hhadOutcome(fullGoals[0],fullGoals[1],match.handicap||result?.handicap||"")):undefined,actualHhadLabel=actualHhad?.replace(/^让/,""),actualGoals=fullGoals?String(fullGoals[0]+fullGoals[1]):undefined,actualHalfFull=halfFullActual(result)?.label;
     return <tr key={`${match.id}-${match.time}`}>
      <td className="archive-match-meta" data-label="场次 / 时间"><b>{match.id}</b><em className="archive-match-league" data-tone={leagueTone(match.league)}>{match.league||"其他联赛"}</em><span>{result?.date||matchDate(match,selected.date)||"—"}</span><strong>{kickoffTime(match)}</strong>{selected.storageOrigin==="recovered"&&<small>{match.archiveEvidence==="formal"?"正式快照":match.archiveEvidence==="browser_cache"?"赛前页面缓存":match.archiveEvidence==="purchase_forecast"?"组合票原始预测留存（非正式时点）":"17:00 组合票留存"}</small>}</td>
